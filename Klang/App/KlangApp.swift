@@ -41,7 +41,7 @@ struct RootView: View {
             case "search": app.tab = .search
             case "me": app.tab = .me
             case "library": app.tab = .library
-            case "nowplaying":
+            case "nowplaying", "lyrics":
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
                 if let songs = app.home.newSongs.value, !songs.isEmpty {
                     app.play(songs, 0)

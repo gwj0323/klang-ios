@@ -4,7 +4,8 @@ import SwiftUI
 struct NowPlayingView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    @State private var page = 0
+    // 自动化测试：-debugScreen lyrics 直接打开歌词页
+    @State private var page = UserDefaults.standard.string(forKey: "debugScreen") == "lyrics" ? 1 : 0
     @State private var palette = CoverPalette.default
     @State private var queueSheet = false
     @State private var commentsSheet = false

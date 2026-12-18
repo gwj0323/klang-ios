@@ -6,12 +6,14 @@ private let lyricFont = Font.system(size: 26, weight: .bold)
 /// 避免卡在换句边界时两句之间来回跳。
 final class StableLineIndex {
     private var idx = -1
-    private var maxPos = Int64.min
+    // 不能用 Int64.min：下面的 maxPos - 1000 会整数溢出直接崩溃
+    private var maxPos: Int64 = -1_000_000_000
 
     func update(_ raw: Int, _ pos: Int64) -> Int {
-        if raw >= idx || pos < maxPos - 1000 {
+        let rewound = pos < maxPos - 1000
+        if raw >= idx || rewound {
             idx = raw
-            if pos < maxPos - 1000 { maxPos = pos }
+            if rewound { maxPos = pos }
         }
         if pos > maxPos { maxPos = pos }
         return idx
