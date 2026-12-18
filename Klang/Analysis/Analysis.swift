@@ -23,9 +23,13 @@ struct ListeningReport {
     /// 收听最集中的三小时（起点）；没有数据时为 -1。
     func peakHour() -> Int {
         guard seconds > 0 else { return -1 }
-        return (0..<24).max { a, b in
-            hours[a] + hours[(a + 1) % 24] + hours[(a + 2) % 24] < hours[b] + hours[(b + 1) % 24] + hours[(b + 2) % 24]
-        } ?? -1
+        var best = 0
+        var bestSum = -1.0
+        for h in 0..<24 {
+            let sum: Double = hours[h] + hours[(h + 1) % 24] + hours[(h + 2) % 24]
+            if sum > bestSum { bestSum = sum; best = h }
+        }
+        return best
     }
 
     private static let separators = Rx(#"\s*(?:/|、|;|；|&|feat\.|ft\.)\s*"#, ignoreCase: true)
