@@ -9,6 +9,8 @@ enum RepeatMode: String, Codable { case off, all, one }
 struct ResolvedStream {
     var url: URL
     var headers: [String: String] = [:]
+    /// 非空时边播边存到音频缓存（歌曲 + 音质）
+    var cacheKey: String? = nil
 }
 
 /// 播放器：AVPlayer + 自己管理的播放队列。负责后台播放、锁屏 / 控制中心、耳机线控、
@@ -55,6 +57,10 @@ final class Player {
     @ObservationIgnored private var fadeTask: Task<Void, Never>?
     @ObservationIgnored private let stateFile = AppDirs.support.appendingPathComponent("queue.json")
     @ObservationIgnored private var lastSave: CFTimeInterval = 0
+    /// 当前歌的缓存下载器（AVAsset 只弱引用 delegate，这里要拿住）
+    @ObservationIgnored private var cacheLoader: CachingLoader?
+    /// 走缓存放失败的歌，重试一次时直接放在线地址
+    @ObservationIgnored private var bypassCacheKey: String?
 
     init() {
         player.automaticallyWaitsToMinimizeStalling = true
@@ -342,7 +348,18 @@ final class Player {
                 return
             }
             if Task.isCancelled { return }
-            let asset = AVURLAsset(url: stream.url, options: stream.headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": stream.headers])
+            self.cacheLoader?.cancel()
+            self.cacheLoader = nil
+            let asset: AVURLAsset
+            if let key = stream.cacheKey, AudioCache.enabled, key != self.bypassCacheKey {
+                let loader = CachingLoader(remote: stream.url, headers: stream.headers, key: key)
+                asset = AVURLAsset(url: loader.assetURL)
+                asset.resourceLoader.setDelegate(loader, queue: loader.queue)
+                loader.start()
+                self.cacheLoader = loader
+            } else {
+                asset = AVURLAsset(url: stream.url, options: stream.headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": stream.headers])
+            }
             let item = AVPlayerItem(asset: asset)
             item.audioTimePitchAlgorithm = .timeDomain
             AudioTap.attach(to: item)
@@ -370,6 +387,14 @@ final class Player {
             Task { @MainActor in
                 guard let self, self.player.currentItem === it else { return }
                 if status == .failed {
+                    // 走缓存没放起来（格式不认等）：这首改成直接放在线地址再试一次
+                    if let key = self.cacheLoader?.key, self.bypassCacheKey != key {
+                        self.bypassCacheKey = key
+                        self.cacheLoader?.cancel()
+                        self.cacheLoader = nil
+                        self.reloadCurrent()
+                        return
+                    }
                     self.isBuffering = false
                     self.errorMessage = "播放失败：\(err ?? "未知错误")"
                 } else if status == .readyToPlay, dur.isNumeric {

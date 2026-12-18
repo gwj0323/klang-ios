@@ -43,6 +43,7 @@ struct RootView: View {
             if let msg { app.showToast(msg); app.player.errorMessage = nil }
         }
         .task {
+            HighRefresh.apply(app.settings.forceHighRefresh)
             // 自动化截图用：启动参数 -debugScreen 直接打开某个页面
             switch UserDefaults.standard.string(forKey: "debugScreen") {
             case "search": app.tab = .search

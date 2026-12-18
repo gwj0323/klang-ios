@@ -82,15 +82,18 @@ struct RemoteImage: View {
     }
 
     var body: some View {
-        ZStack {
-            if let image {
-                Image(uiImage: image).resizable().scaledToFill()
-            } else {
-                Rectangle().fill(Color(.secondarySystemFill))
-                    .overlay(Image(systemName: "music.note").font(.system(size: size * 0.3)).foregroundStyle(.tertiary))
+        // 先用 Color.clear 占住外面给的方框，图片在框里铺满再裁掉多出来的部分。
+        // 直接对 scaledToFill 的图裁剪，裁的是图本身的大小，B站 16:9 的封面会溢出方框。
+        Color(.secondarySystemFill)
+            .overlay {
+                if let image {
+                    Image(uiImage: image).resizable().scaledToFill()
+                } else {
+                    Image(systemName: "music.note").font(.system(size: size * 0.3)).foregroundStyle(.tertiary)
+                }
             }
-        }
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .contentShape(Rectangle())
         .task(id: url) {
             if let c = ImageLoader.shared.cached(url, size: size) { image = c; return }
             image = nil

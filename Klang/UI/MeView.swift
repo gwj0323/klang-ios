@@ -400,8 +400,16 @@ struct SettingsView: View {
                 Toggle("播放页颜色跟随封面", isOn: $s.coverTheme)
                 Toggle("触感反馈", isOn: $s.haptics)
             }
+            Section {
+                Toggle("强制 120Hz 刷新率", isOn: $s.forceHighRefresh)
+                    .onChange(of: s.forceHighRefresh) { _, v in HighRefresh.apply(v) }
+            } header: { Text("实验性") } footer: {
+                Text(HighRefresh.maxFps >= 120
+                     ? "让屏幕一直保持 120Hz，滑动和动画更顺，但更耗电。系统设置里开了“限制帧速率”时无效。"
+                     : "这台设备的屏幕最高 \(HighRefresh.maxFps)Hz，打开没有效果。")
+            }
             Section("数据") {
-                NavRow(title: "存储空间") { app.push(.storage) }
+                NavRow(title: "存储空间与缓存", value: app.settings.cacheLimitMb == 0 ? "不缓存音频" : nil) { app.push(.storage) }
                 Button("清除收听记录", role: .destructive) { confirmHistory = true }
             }
             Section {

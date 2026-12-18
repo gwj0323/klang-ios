@@ -483,6 +483,7 @@ struct StorageUsage {
     var downloads: Int64 = 0
     var localMusic: Int64 = 0
     var localArt: Int64 = 0
+    var audio: Int64 = 0
 
     static func measure() -> StorageUsage {
         StorageUsage(
@@ -491,7 +492,8 @@ struct StorageUsage {
             lists: size(AppDirs.support.appendingPathComponent("cloud_lists")),
             downloads: size(AppDirs.downloads),
             localMusic: size(AppDirs.documents),
-            localArt: size(AppDirs.localArt)
+            localArt: size(AppDirs.localArt),
+            audio: size(AudioCache.dir)
         )
     }
 

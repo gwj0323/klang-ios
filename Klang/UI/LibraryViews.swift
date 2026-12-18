@@ -391,13 +391,34 @@ struct StorageView: View {
     @Environment(AppModel.self) private var app
     @State private var usage = StorageUsage()
     @State private var loaded = false
-
     var body: some View {
         Form {
             Section {
                 row("本地音乐", usage.localMusic, "文稿目录里的音乐，在“文件”App 中管理")
                 row("离线下载", usage.downloads, nil)
             } header: { Text("音乐") }
+            Section {
+                Picker("缓存上限", selection: Binding(get: { app.settings.cacheLimitMb }, set: { app.settings.cacheLimitMb = $0 })) {
+                    Text("不缓存").tag(0)
+                    Text("512 MB").tag(512)
+                    Text("1 GB").tag(1024)
+                    Text("2 GB").tag(2048)
+                    Text("4 GB").tag(4096)
+                    Text("8 GB").tag(8192)
+                }
+                .onChange(of: app.settings.cacheLimitMb) { _, v in
+                    if v == 0 { AudioCache.clear() } else { AudioCache.trim() }
+                    measure()
+                }
+                row("已缓存", usage.audio, nil)
+                Button("清除音频缓存", role: .destructive) {
+                    AudioCache.clear()
+                    app.showToast("已清除音频缓存")
+                    measure()
+                }
+            } header: { Text("在线音频缓存") } footer: {
+                Text("在线歌曲边播边存，完整听过一次后再放就不用联网。超过上限时先删最久没听的。下载的歌不算在里面。")
+            }
             Section {
                 row("图片缓存", usage.images + usage.localArt, nil)
                 Button("清除图片缓存") {
@@ -416,7 +437,7 @@ struct StorageView: View {
                     Task { await app.listCache.clearAll(); measure() }
                     app.showToast("已清除列表缓存")
                 }
-            } header: { Text("缓存") } footer: { Text("在线歌曲边播边取，不另外缓存音频；想离线听请用下载。") }
+            } header: { Text("其他缓存") }
         }
         .navigationTitle("存储空间")
         .overlay { if !loaded { ProgressView() } }

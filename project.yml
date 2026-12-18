@@ -27,6 +27,8 @@ targets:
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
         # 文稿目录在“文件”App 里可见（我的 iPhone › Klang），可以直接把歌拖进来
+        # 允许 ProMotion 屏幕跑到 120Hz（不加这一项，iPhone 上的应用最高 60Hz）
+        CADisableMinimumFrameDurationOnPhone: true
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: false
         # 其他 App 里“用 Klang 打开”音频文件

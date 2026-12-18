@@ -166,8 +166,12 @@ final class AppModel {
             let url = AppDirs.documents.appendingPathComponent(p)
             return FileManager.default.fileExists(atPath: url.path) ? ResolvedStream(url: url) : nil
         default:
-            guard let (url, headers, _) = try? await remoteSource(song, quality: settings.quality(for: song.source)) else { return nil }
-            return ResolvedStream(url: url, headers: headers)
+            let quality = settings.quality(for: song.source)
+            let cacheKey = "\(song.key)|\(quality)"
+            // 以前完整听过、还在缓存里的，直接放本地文件，不用联网
+            if AudioCache.enabled, let f = AudioCache.file(for: cacheKey) { return ResolvedStream(url: f) }
+            guard let (url, headers, _) = try? await remoteSource(song, quality: quality) else { return nil }
+            return ResolvedStream(url: url, headers: headers, cacheKey: cacheKey)
         }
     }
 

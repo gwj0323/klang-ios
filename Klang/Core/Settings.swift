@@ -40,6 +40,8 @@ final class Settings {
     var downloadWifiOnly: Bool { didSet { d.set(downloadWifiOnly, forKey: "download_wifi_only") } }
     /// 下载音质跟随播放音质；关闭后统一用无损
     var downloadQualityLossless: Bool { didSet { d.set(downloadQualityLossless, forKey: "download_lossless") } }
+    /// 实验性：强制 120Hz
+    var forceHighRefresh: Bool { didSet { d.set(forceHighRefresh, forKey: "force_high_refresh") } }
 
     private init() {
         let ud = UserDefaults.standard
@@ -68,6 +70,7 @@ final class Settings {
         keepScreenOn = b("keep_screen_on", false)
         downloadWifiOnly = b("download_wifi_only", false)
         downloadQualityLossless = b("download_lossless", false)
+        forceHighRefresh = b("force_high_refresh", false)
     }
 
     func quality(for source: SongSource) -> String {
