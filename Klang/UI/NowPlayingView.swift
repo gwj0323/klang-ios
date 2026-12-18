@@ -215,8 +215,6 @@ struct NowPlayingView: View {
             CrossfadeCover(url: song?.coverUrl)
                 .aspectRatio(1, contentMode: .fit)
                 .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
-                .scaleEffect(app.player.isPlaying ? 1 : 0.88)
-                .animation(.spring(response: 0.5, dampingFraction: 0.7), value: app.player.isPlaying)
                 .onTapGesture { withAnimation { page = 1 } }
             CoverLyricLine()
                 .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
@@ -329,7 +327,7 @@ struct NowPlayingView: View {
 
 extension Song: Identifiable {}
 
-/// 播放页的大封面：切歌时旧封面留着，新封面加载好后交叉淡入并轻微放大，不经过灰色占位。
+/// 播放页的大封面：切歌时旧封面留着，新封面加载好后直接换上，不经过灰色占位，也不加动画。
 private struct CrossfadeCover: View {
     var url: String?
     @State private var shown: (url: String?, image: UIImage?)
@@ -344,8 +342,6 @@ private struct CrossfadeCover: View {
             .overlay {
                 if let img = shown.image {
                     Image(uiImage: img).resizable().scaledToFill()
-                        .id(shown.url)
-                        .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 1.04)), removal: .opacity))
                 } else {
                     Image(systemName: "music.note").font(.system(size: 60)).foregroundStyle(.white.opacity(0.3))
                 }
@@ -355,7 +351,9 @@ private struct CrossfadeCover: View {
                 guard url != shown.url || shown.image == nil else { return }
                 let img = await ImageLoader.shared.image(url, size: 600)
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 0.35)) { shown = (url, img) }
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { shown = (url, img) }
             }
     }
 }
