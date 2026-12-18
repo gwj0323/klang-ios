@@ -18,12 +18,36 @@ struct LoginView: View {
     @State private var autoRefreshes = 0
     @State private var cookieSheet = false
     @State private var generation = 0
+    /// QQ 音乐：wx（微信扫码）/ qq（QQ 扫码）
+    @State private var qqMode = "wx"
 
-    private let lifetime: TimeInterval = 180
+    /// 各平台二维码的有效期（略短于官方值，宁可早一点换码）
+    private var lifetime: TimeInterval {
+        switch source {
+        case .qq: return qqMode == "wx" ? 280 : 110
+        default: return 170
+        }
+    }
     private let maxAuto = 3
+
+    private var scanApp: String {
+        switch source {
+        case .qq: return qqMode == "wx" ? "微信" : "QQ"
+        case .bili: return "哔哩哔哩"
+        default: return "网易云音乐"
+        }
+    }
 
     var body: some View {
         VStack(spacing: 18) {
+            if source == .qq {
+                Picker("登录方式", selection: $qqMode) {
+                    Text("微信扫码").tag("wx")
+                    Text("QQ 扫码").tag("qq")
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: qqMode) { _, _ in refresh(manual: true) }
+            }
             ZStack {
                 RoundedRectangle(cornerRadius: 16, style: .continuous).fill(.white)
                 if let image {
@@ -52,7 +76,7 @@ struct LoginView: View {
                         .buttonStyle(.bordered)
                 }
             }
-            Text("在这台手机上登录：把二维码存到相册，再在网易云音乐 App 的扫一扫里从相册选择。")
+            Text("在这台手机上登录：把二维码存到相册，再在\(scanApp) App 的扫一扫里从相册选择。")
                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 24)
 
             if source == .netease {
@@ -92,7 +116,7 @@ struct LoginView: View {
         case .expired: return "二维码已过期"
         case .error: return message.isEmpty ? "登录失败" : message
         case .success: return "登录成功"
-        case .waiting: return "打开\(source.label) App 扫码登录"
+        case .waiting: return "打开\(scanApp) App 扫码登录"
         }
     }
 
@@ -119,33 +143,73 @@ struct LoginView: View {
         state = .waiting
         unstable = false
         image = nil
-        guard source == .netease, let code = try? await app.netease.createQr(), let content = code.content else {
+        var code: QrCode?
+        for attempt in 0..<3 where code == nil {
+            if attempt > 0 { try? await Task.sleep(nanoseconds: UInt64(800_000_000 * attempt)) }
+            if Task.isCancelled { return }
+            switch source {
+            case .netease: code = try? await app.netease.createQr()
+            case .qq: code = await app.qq.createQr(mode: qqMode)
+            case .bili: code = await app.bili.createQr()
+            case .local: break
+            }
+        }
+        guard let code else {
             busy = false
             state = .error
-            message = "二维码获取失败"
+            message = "获取二维码失败，请检查网络"
             return
         }
         qr = code
-        image = Self.render(content)
+        if let data = code.image { image = UIImage(data: data) } else if let content = code.content { image = Self.render(content) }
+        guard image != nil else {
+            busy = false
+            state = .error
+            message = "二维码图片无法显示"
+            return
+        }
         busy = false
         expiresAt = Date().addingTimeInterval(lifetime)
         var failures = 0
+        var scanned = false
+        // 微信是长轮询（服务端会挂起约 25 秒），其余每 2 秒查一次
+        let longPoll = source == .qq && qqMode == "wx"
         while !Task.isCancelled {
-            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            if !longPoll { try? await Task.sleep(nanoseconds: 2_000_000_000) }
             if Task.isCancelled { return }
-            let r = await app.netease.pollQr(code.key)
+            // 本地计时到点：没扫码就换码；已扫码再给 30 秒等手机确认
+            let now = Date()
+            if now >= expiresAt && (!scanned || now >= expiresAt.addingTimeInterval(30)) {
+                if autoRefreshes < maxAuto {
+                    autoRefreshes += 1
+                    generation += 1
+                } else {
+                    state = .expired
+                }
+                return
+            }
+            let r: QrPoll
+            switch source {
+            case .qq: r = await app.qq.pollQr(code.key)
+            case .bili: r = await app.bili.pollQr(code.key)
+            default: r = await app.netease.pollQr(code.key)
+            }
+            if Task.isCancelled { return }
             if r.transient {
                 failures += 1
                 unstable = true
-                if failures >= 5 { state = .error; message = "网络连接失败"; return }
+                if failures >= 5 { state = .error; message = "网络连接失败，请检查网络后刷新"; return }
+                if longPoll { try? await Task.sleep(nanoseconds: 2_000_000_000) }
                 continue
             }
             failures = 0
             unstable = false
+            if r.state == .scanned { scanned = true }
             state = r.state
             switch r.state {
             case .success:
-                await app.syncNeteaseAccount()
+                await app.syncAccount(source)
+                app.refreshHome()
                 app.showToast("登录成功")
                 dismiss()
                 return

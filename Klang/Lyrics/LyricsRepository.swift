@@ -54,8 +54,12 @@ actor LyricsRepository {
     private let offsets = UserDefaults(suiteName: "lyric_offsets") ?? .standard
     private var misses: Set<String> = []
     private let netease: NeteaseApi
+    private let qq: QQMusicApi
 
-    init(netease: NeteaseApi) { self.netease = netease }
+    init(netease: NeteaseApi, qq: QQMusicApi) {
+        self.netease = netease
+        self.qq = qq
+    }
 
     private func file(_ song: Song) -> URL {
         let safe = song.key.replacingOccurrences(of: "[^A-Za-z0-9_.-]", with: "_", options: .regularExpression)
@@ -67,16 +71,25 @@ actor LyricsRepository {
         if let data = try? Data(contentsOf: f), let b = try? JSONDecoder().decode(LyricBundle.self, from: data), !b.isEmpty {
             return b
         }
+        // 本地歌曲：先找同名 .lrc
+        if song.isLocal, let text = LocalLibrary.sidecarLyrics(song), !text.isBlank {
+            return LyricBundle(lrc: text)
+        }
         if (song.isLocal && !allowOnline) || misses.contains(song.key) { return nil }
         let bundle: LyricBundle?
         do {
             switch song.source {
             case .netease: bundle = try await netease.lyrics(song.id)
-            case .local, .qq, .bili:
-                // QQ / B站的平台歌词在后续阶段接入，这里先按歌名匹配
+            case .qq:
+                let b = try? await qq.lyrics(song.id)
+                bundle = (b?.isEmpty == false) ? b : try await fetchForLocal(song)
+            case .bili:
+                // B 站视频没有歌词：按解析出的歌名、歌手去匹配（专辑名是 UP 主，不参与）
                 var s = song
-                if song.source == .bili { s.album = "" }
+                s.album = ""
                 bundle = try await fetchForLocal(s)
+            case .local:
+                bundle = try await fetchForLocal(song)
             }
         } catch {
             return nil

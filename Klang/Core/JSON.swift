@@ -65,8 +65,8 @@ enum JSONUtil {
 extension String {
     /// 表单 / 查询参数编码：只保留 RFC 3986 的非保留字符。
     var formEncoded: String {
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: "-._~")
+        // 只允许 ASCII（CharacterSet.alphanumerics 包含中文等字母，不能用）
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
         return addingPercentEncoding(withAllowedCharacters: allowed) ?? self
     }
 

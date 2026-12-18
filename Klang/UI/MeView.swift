@@ -1,81 +1,160 @@
 import SwiftUI
 
-/// “我的”：账号卡片、常用入口、全部歌单；设置在右上角。
+/// 平台的颜色和简称。
+enum ServiceStyle {
+    static func color(_ s: SongSource) -> Color {
+        switch s {
+        case .netease: return Color(red: 0.89, green: 0.16, blue: 0.20)
+        case .qq: return Color(red: 0.12, green: 0.75, blue: 0.47)
+        case .bili: return Color(red: 0.98, green: 0.45, blue: 0.62)
+        case .local: return .gray
+        }
+    }
+
+    static func glyph(_ s: SongSource) -> String {
+        switch s {
+        case .netease: return "网"
+        case .qq: return "Q"
+        case .bili: return "B"
+        case .local: return "本"
+        }
+    }
+}
+
+/// 平台图标：已登录是平台色实心圆底 + 白字，带对勾角标；未登录是灰色带加号，点一下去登录。
+struct ServiceIcon: View {
+    var source: SongSource
+    var connected: Bool
+    var size: CGFloat = 44
+
+    var body: some View {
+        ZStack(alignment: .bottomTrailing) {
+            Circle().fill(connected ? ServiceStyle.color(source) : Color(.tertiarySystemFill))
+                .frame(width: size, height: size)
+                .overlay(
+                    Text(ServiceStyle.glyph(source)).font(.system(size: size * 0.42, weight: .heavy, design: .rounded))
+                        .foregroundStyle(connected ? .white : .secondary)
+                )
+            Image(systemName: connected ? "checkmark.circle.fill" : "plus.circle.fill")
+                .font(.system(size: size * 0.36))
+                .foregroundStyle(connected ? .green : .gray)
+                .background(Circle().fill(Color(.systemBackground)).padding(1))
+                .offset(x: 3, y: 3)
+        }
+    }
+}
+
+/// “我的”：账号卡片、我喜欢 / 最近播放、我的音乐、聆听、设置。对应安卓版 MeScreen。
 struct MeView: View {
     @Environment(AppModel.self) private var app
 
     var body: some View {
-        let lists = app.home.neteasePlaylists.value ?? []
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                accountCard
-                HStack(spacing: 12) {
-                    entry("我喜欢", "heart.fill", cover: lists.first(where: \.isLiked)?.coverUrl) {
-                        if let liked = lists.first(where: \.isLiked) { app.push(.playlist(liked)) } else { app.push(.login(.netease)) }
-                    }
-                    entry("最近播放", "clock.fill", cover: app.recent.first?.coverUrl) { app.push(.recent) }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 12)
+        let cloud = app.cloudPlaylists
+        let likedCloud = cloud.first { $0.isLiked && $0.source == .netease } ?? cloud.first { $0.isLiked }
+        let favorites = app.playlists.favorites
+        List {
+            Section { profile }
+                .listRowInsets(EdgeInsets())
+                .listRowBackground(Color.clear)
 
-                if !lists.isEmpty {
-                    SectionTitle(title: "网易云歌单")
-                    ForEach(lists, id: \.id) { p in
-                        Button { app.push(.playlist(p)) } label: { PlaylistRow(p: p) }
-                            .buttonStyle(BouncyStyle(scale: 0.98))
+            Section {
+                HStack(spacing: 12) {
+                    tile("我喜欢", likedCloud.map { "\($0.trackCount) 首" } ?? "\(favorites?.songs.count ?? 0) 首", cover: likedCloud?.coverUrl ?? favorites?.songs.first?.coverUrl) {
+                        if let likedCloud { app.push(.playlist(likedCloud)) } else { app.push(.localPlaylist(LocalPlaylist.favoritesId)) }
                     }
-                } else if app.home.neteasePlaylists.isLoading {
-                    ProgressView().frame(maxWidth: .infinity).padding(30)
+                    tile("最近播放", app.recent.first?.title ?? "还没有记录", cover: app.recent.first?.coverUrl) { app.push(.recent) }
                 }
-                Color.clear.frame(height: 24)
+            }
+            .listRowInsets(EdgeInsets())
+            .listRowBackground(Color.clear)
+
+            Section("我的音乐") {
+                row("歌单", "music.note.list", .red, value: "\(cloud.count + app.playlists.playlists.count) 个") {
+                    app.tab = .library
+                }
+                row("本地音乐", "music.note.house", .green, value: app.localSongs.isEmpty ? nil : "\(app.localSongs.count) 首") {
+                    app.settings.libraryDefaultView = LibraryTab.songs.rawValue
+                    app.tab = .library
+                }
+                row("本地收藏", "heart", .orange, value: (favorites?.songs.count ?? 0) > 0 ? "\(favorites!.songs.count) 首" : nil) {
+                    app.push(.localPlaylist(LocalPlaylist.favoritesId))
+                }
+                row("下载管理", "arrow.down.circle", .teal, value: app.downloads.items.isEmpty ? nil : "\(app.downloads.items.count) 首") {
+                    app.push(.downloads)
+                }
+            }
+            Section("聆听") {
+                row("音效与均衡器", "slider.vertical.3", .blue, value: app.dsp.settings.enabled ? "已开启" : nil) { app.push(.effects) }
+                row("听歌统计", "chart.bar.xaxis", .purple, value: nil) { app.push(.stats) }
+            }
+            Section("其他") {
+                row("设置", "gearshape", .gray, value: nil) { app.push(.settings) }
             }
         }
         .navigationTitle("我的")
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Button { app.push(.settings) } label: { Image(systemName: "gearshape") }
-            }
-        }
     }
 
-    private var accountCard: some View {
-        HStack(spacing: 14) {
-            if let acc = app.neteaseAccount {
-                RemoteImage(url: acc.avatarUrl, size: 60, cornerRadius: 30).frame(width: 60, height: 60)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(acc.nickname).font(.title3.bold())
-                    Text("网易云音乐").font(.subheadline).foregroundStyle(.secondary)
+    private var profile: some View {
+        let name = app.neteaseAccount?.nickname ?? app.qqAccount?.nickname ?? app.biliAccount?.nickname
+        let avatar = app.neteaseAccount?.avatarUrl ?? app.biliAccount?.avatarUrl
+        let n = [app.neteaseAccount != nil, app.qqAccount != nil, app.biliAccount != nil].filter { $0 }.count
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 16) {
+                if let avatar {
+                    RemoteImage(url: avatar, size: 64, cornerRadius: 32).frame(width: 64, height: 64)
+                } else {
+                    Image(systemName: "person.crop.circle.fill").font(.system(size: 60)).foregroundStyle(.tertiary)
                 }
-            } else {
-                Image(systemName: "person.crop.circle.fill").font(.system(size: 56)).foregroundStyle(.tertiary)
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("未登录").font(.title3.bold())
-                    Button("登录网易云音乐") { app.push(.login(.netease)) }.buttonStyle(.bordered).controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(name ?? "未登录").font(.title2.bold()).lineLimit(1)
+                    Text(n == 0 ? "点下面的图标登录音乐平台" : "已连接 \(n) 个音乐平台").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
-            Spacer()
+            HStack(spacing: 16) {
+                ForEach([SongSource.netease, .qq, .bili], id: \.self) { s in
+                    let connected = app.account(s) != nil
+                    Button { if !connected { app.push(.login(s)) } } label: { ServiceIcon(source: s, connected: connected) }
+                        .buttonStyle(BouncyStyle(scale: 0.9))
+                        .accessibilityLabel(connected ? "\(s.label) 已登录" : "登录\(s.label)")
+                }
+            }
         }
         .padding(16)
-        .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         .padding(.horizontal, 16)
         .padding(.top, 4)
     }
 
-    private func entry(_ title: String, _ icon: String, cover: String?, action: @escaping () -> Void) -> some View {
+    private func tile(_ title: String, _ subtitle: String, cover: String?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                ZStack {
-                    RemoteImage(url: cover, size: 48, cornerRadius: 10).frame(width: 48, height: 48)
-                    Image(systemName: icon).foregroundStyle(.white).shadow(radius: 3)
+                RemoteImage(url: cover, size: 52, cornerRadius: 10).frame(width: 52, height: 52)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
-                Text(title).font(.subheadline.weight(.semibold))
                 Spacer(minLength: 0)
             }
             .padding(10)
-            .background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
-        .buttonStyle(BouncyStyle())
+        .buttonStyle(BouncyStyle(scale: 0.96))
         .foregroundStyle(.primary)
+        .padding(.horizontal, 16)
+    }
+
+    private func row(_ title: String, _ icon: String, _ color: Color, value: String?, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 30, height: 30).background(color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
+                Text(title).foregroundStyle(.primary)
+                Spacer()
+                if let value { Text(value).foregroundStyle(.secondary) }
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+        }
     }
 }
 
@@ -90,7 +169,7 @@ struct PlaylistRow: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(p.name).font(.body).lineLimit(1)
-                Text("\(p.trackCount) 首").font(.caption).foregroundStyle(.secondary)
+                Text("\(p.source.badge) · \(p.trackCount) 首").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
@@ -102,95 +181,94 @@ struct PlaylistRow: View {
     }
 }
 
-/// 曲库：云端歌单（本地音乐导入在后续版本加入）。
-struct LibraryView: View {
-    @Environment(AppModel.self) private var app
-
-    var body: some View {
-        let lists = app.home.neteasePlaylists.value ?? []
-        ScrollView {
-            LazyVStack(alignment: .leading, spacing: 0) {
-                if lists.isEmpty {
-                    CenterMessage(title: "曲库还是空的", message: "登录网易云音乐后，这里会显示你的歌单。本地音乐导入会在后续版本加入。",
-                                  action: app.neteaseAccount == nil ? "登录网易云音乐" : nil) { app.push(.login(.netease)) }
-                        .padding(.top, 60)
-                } else {
-                    SectionTitle(title: "歌单")
-                    ForEach(lists, id: \.id) { p in
-                        Button { app.push(.playlist(p)) } label: { PlaylistRow(p: p) }.buttonStyle(BouncyStyle(scale: 0.98))
-                    }
-                }
-            }
-            .padding(.bottom, 24)
-        }
-        .navigationTitle("曲库")
-    }
-}
-
-/// 设置。
+/// 设置，对应安卓版 SettingsScreens：账号、音质、播放、歌词、下载、外观、存储、关于。
 struct SettingsView: View {
     @Environment(AppModel.self) private var app
-    @State private var confirmLogout = false
-    @State private var cacheText = ""
+    @State private var confirmLogout: SongSource?
+    @State private var confirmHistory = false
 
     var body: some View {
         @Bindable var s = app.settings
         Form {
             Section("账号") {
-                if let acc = app.neteaseAccount {
-                    HStack {
-                        RemoteImage(url: acc.avatarUrl, size: 40, cornerRadius: 20).frame(width: 40, height: 40)
-                        VStack(alignment: .leading) {
-                            Text(acc.nickname)
-                            Text("网易云音乐").font(.caption).foregroundStyle(.secondary)
+                ForEach([SongSource.netease, .qq, .bili], id: \.self) { src in
+                    if let acc = app.account(src) {
+                        HStack(spacing: 12) {
+                            ServiceIcon(source: src, connected: true, size: 34)
+                            VStack(alignment: .leading) {
+                                Text(acc.name)
+                                Text(src.label).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("退出", role: .destructive) { confirmLogout = src }.buttonStyle(.borderless)
                         }
-                        Spacer()
-                        Button("退出登录", role: .destructive) { confirmLogout = true }
+                    } else {
+                        Button { app.push(.login(src)) } label: {
+                            HStack(spacing: 12) {
+                                ServiceIcon(source: src, connected: false, size: 34)
+                                Text("登录\(src.label)")
+                            }
+                        }
                     }
-                } else {
-                    Button { app.push(.login(.netease)) } label: { Label("登录网易云音乐", systemImage: "person.crop.circle.badge.plus") }
                 }
             }
-            Section("音质") {
+            Section {
                 Picker("网易云音乐", selection: $s.neteaseQuality) {
                     ForEach(app.netease.qualities, id: \.key) { Text($0.label).tag($0.key) }
                 }
-            }
+                Picker("QQ 音乐", selection: $s.qqQuality) {
+                    ForEach(app.qq.qualities, id: \.key) { Text($0.label).tag($0.key) }
+                }
+                Picker("哔哩哔哩", selection: $s.biliQuality) {
+                    ForEach(app.bili.qualities, id: \.key) { Text($0.label).tag($0.key) }
+                }
+            } header: { Text("音质") } footer: { Text("取不到所选音质时会自动降一档。高音质需要对应平台的会员。") }
             Section("播放") {
-                Toggle("自动续播", isOn: $s.autoContinue)
+                Toggle("自动续播相似歌曲", isOn: $s.autoContinue)
                 Toggle("播放 / 暂停淡入淡出", isOn: $s.fadePlayPause)
                 Toggle("拔出耳机时暂停", isOn: $s.pauseOnNoisy)
                 Toggle("与其他应用同时播放", isOn: $s.mixWithOthers)
                     .onChange(of: s.mixWithOthers) { _, _ in app.player.configureSession() }
+                Toggle("播放页保持屏幕常亮", isOn: $s.keepScreenOn)
+                Button { app.push(.effects) } label: { Text("音效与均衡器") }
             }
             Section {
                 Toggle("逐字歌词", isOn: $s.wordLyrics)
                     .onChange(of: s.wordLyrics) { _, _ in if let c = app.player.current { app.loadLyrics(c) } }
                 Toggle("显示翻译", isOn: $s.showTranslation)
                 Toggle("显示罗马音", isOn: $s.showRoma)
+                Picker("歌词字号", selection: $s.lyricSize) {
+                    Text("小").tag(0)
+                    Text("中").tag(1)
+                    Text("大").tag(2)
+                }
+                Toggle("锁屏显示歌词", isOn: $s.lyricsInNowPlaying)
                 Toggle("本地歌曲在线匹配歌词", isOn: $s.onlineLyrics)
-            } header: { Text("歌词") } footer: { Text("在线匹配会按歌名和歌手搜索网易云和 LRCLIB 的歌词。") }
+            } header: { Text("歌词") } footer: {
+                Text("锁屏显示歌词会把锁屏、控制中心和车载蓝牙上的歌名换成当前这句歌词。在线匹配按歌名和歌手搜索网易云和 LRCLIB；本地歌曲旁边有同名 .lrc 时优先用它。")
+            }
+            Section("下载") {
+                Toggle("只在 Wi-Fi 下下载", isOn: $s.downloadWifiOnly)
+                Toggle("统一下载无损音质", isOn: $s.downloadQualityLossless)
+                Button { app.push(.downloads) } label: { Text("下载管理") }
+            }
             Section("外观与交互") {
                 Picker("深色模式", selection: $s.themeMode) {
                     Text("跟随系统").tag("system")
                     Text("浅色").tag("light")
                     Text("深色").tag("dark")
                 }
+                Toggle("播放页颜色跟随封面", isOn: $s.coverTheme)
                 Toggle("触感反馈", isOn: $s.haptics)
             }
-            Section("存储") {
-                Button("清除图片缓存") {
-                    ImageLoader.shared.clear()
-                    app.showToast("已清除图片缓存")
-                }
-                Button("清除歌词缓存") {
-                    try? FileManager.default.removeItem(at: AppDirs.support.appendingPathComponent("lyrics"))
-                    app.showToast("已清除歌词缓存")
-                }
+            Section("数据") {
+                Button { app.push(.storage) } label: { Text("存储空间") }
+                Button("清除收听记录", role: .destructive) { confirmHistory = true }
             }
             Section {
                 Link(destination: URL(string: "https://github.com/gwj0323/klang-ios")!) { Label("项目主页", systemImage: "info.circle") }
                 Link(destination: URL(string: "https://github.com/gwj0323/klang-ios/releases")!) { Label("检查更新", systemImage: "arrow.down.circle") }
+                Link(destination: URL(string: "https://github.com/gwj0323/klang-ios/blob/main/PRIVACY.md")!) { Label("隐私声明", systemImage: "hand.raised") }
                 HStack {
                     Text("版本")
                     Spacer()
@@ -199,8 +277,17 @@ struct SettingsView: View {
             } header: { Text("关于") } footer: { Text("第三方客户端，与网易云音乐、QQ 音乐、哔哩哔哩无关") }
         }
         .navigationTitle("设置")
-        .confirmationDialog("退出网易云音乐？", isPresented: $confirmLogout, titleVisibility: .visible) {
-            Button("退出登录", role: .destructive) { app.logoutNetease() }
+        .confirmationDialog("退出\(confirmLogout?.label ?? "")？", isPresented: Binding(get: { confirmLogout != nil }, set: { if !$0 { confirmLogout = nil } }), titleVisibility: .visible) {
+            Button("退出登录", role: .destructive) { if let s = confirmLogout { app.logout(s) } }
+        }
+        .confirmationDialog("清除全部收听记录？听歌统计和最近播放会清空。", isPresented: $confirmHistory, titleVisibility: .visible) {
+            Button("清除", role: .destructive) {
+                Task {
+                    await app.history.clear()
+                    app.recent = []
+                    app.showToast("已清除收听记录")
+                }
+            }
         }
     }
 }

@@ -8,9 +8,10 @@ struct HomeView: View {
     var body: some View {
         let home = app.home
         let loggedIn = app.neteaseAccount != nil
+        let anyLogin = loggedIn || app.qqAccount != nil || app.biliAccount != nil
         ScrollView {
             LazyVStack(alignment: .leading, spacing: 0) {
-                if !loggedIn { loginBanner }
+                if !anyLogin { loginBanner }
 
                 if let daily = home.neteaseDaily.value, !daily.isEmpty {
                     DailySpotlight(songs: daily)
@@ -24,6 +25,17 @@ struct HomeView: View {
                         QuickTile(title: "私人 FM", subtitle: "根据口味推荐", icon: "dot.radiowaves.left.and.right") { app.startPersonalFm() }
                         QuickTile(title: "我喜欢的音乐", subtitle: "网易云", icon: "heart.fill") {
                             if let liked = home.neteasePlaylists.value?.first(where: \.isLiked) { app.push(.playlist(liked)) }
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 6)
+                }
+                if let radar = home.qqRadar.value, !radar.isEmpty {
+                    HStack(spacing: 12) {
+                        QuickTile(title: "雷达推荐", subtitle: "QQ 音乐 · \(radar.count) 首", icon: "dot.radiowaves.up.forward") {
+                            app.push(.songs("雷达推荐", radar))
+                        }
+                        QuickTile(title: "我喜欢", subtitle: "QQ 音乐", icon: "heart") {
+                            if let liked = home.qqPlaylists.value?.first(where: \.isLiked) { app.push(.playlist(liked)) }
                         }
                     }
                     .padding(.horizontal, 16).padding(.vertical, 6)
@@ -78,6 +90,18 @@ struct HomeView: View {
                 default: EmptyView()
                 }
 
+                switch home.biliHot {
+                case .done(let songs) where !songs.isEmpty:
+                    SectionTitle(title: "B站音乐热门", action: "全部播放") { app.play(songs, 0) }
+                    SongGrid(songs: songs)
+                case .loading:
+                    SectionTitle(title: "B站音乐热门")
+                    Skeleton(width: 300, height: 180)
+                default: EmptyView()
+                }
+
+                if app.qqAccount != nil { playlistShelf("QQ 音乐歌单", home.qqPlaylists) }
+                if app.biliAccount != nil { playlistShelf("B站收藏夹", home.biliPlaylists) }
                 playlistShelf("热门歌单", home.hotPlaylists)
                 Color.clear.frame(height: 24)
             }
@@ -112,11 +136,15 @@ struct HomeView: View {
 
     private var loginBanner: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("登录后查看每日推荐").font(.subheadline.weight(.semibold))
+            Text("登录后查看每日推荐和你的歌单").font(.subheadline.weight(.semibold))
             HStack {
-                Button("网易云音乐") { app.push(.login(.netease)) }
-                    .buttonStyle(.bordered)
+                ForEach([SongSource.netease, .qq, .bili], id: \.self) { s in
+                    Button(s.label) { app.push(.login(s)) }
+                        .buttonStyle(.bordered)
+                        .tint(ServiceStyle.color(s))
+                }
             }
+            .font(.subheadline)
         }
         .padding(.horizontal, 18).padding(.vertical, 16)
         .frame(maxWidth: .infinity, alignment: .leading)

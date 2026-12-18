@@ -14,9 +14,24 @@ struct SearchView: View {
     @State private var artists: Load<[Artist]> = .idle
     @State private var albums: Load<[Album]> = .idle
     @State private var playlists: Load<[CloudPlaylist]> = .idle
+    @State private var source: SongSource = SongSource(rawValue: Settings.shared.searchSource) ?? .netease
+
+    /// 各来源能搜的类型：B 站只有视频和 UP 主，本地只有歌曲
+    private var tabs: [SearchTab] {
+        switch source {
+        case .bili: return [.songs, .artists]
+        case .local: return [.songs]
+        default: return SearchTab.allCases
+        }
+    }
 
     var body: some View {
         List {
+            Picker("来源", selection: $source) {
+                ForEach([SongSource.netease, .qq, .bili, .local], id: \.self) { Text($0 == .local ? "本地" : $0.badge).tag($0) }
+            }
+            .pickerStyle(.segmented)
+            .listRowSeparator(.hidden)
             if submitted.isEmpty || query != submitted {
                 if !query.isEmpty && !suggestions.isEmpty {
                     Section {
@@ -28,24 +43,38 @@ struct SearchView: View {
                     idleContent
                 }
             } else {
-                Picker("类型", selection: $tab) {
-                    ForEach(SearchTab.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                if tabs.count > 1 {
+                    Picker("类型", selection: $tab) {
+                        ForEach(tabs, id: \.self) { Text(source == .bili && $0 == .songs ? "视频" : source == .bili && $0 == .artists ? "UP 主" : $0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowSeparator(.hidden)
                 }
-                .pickerStyle(.segmented)
-                .listRowSeparator(.hidden)
                 results
             }
         }
         .listStyle(.plain)
         .navigationTitle("搜索")
-        .searchable(text: $query, prompt: "歌曲、歌手、专辑、歌单")
+        .searchable(text: $query, prompt: source == .bili ? "音乐区视频、UP 主" : source == .local ? "本地歌曲" : "歌曲、歌手、专辑、歌单")
         .onSubmit(of: .search) { submit(query) }
-        .task {
-            if hot.isEmpty { hot = await app.netease.hotSearches() }
+        .task(id: source) {
+            hot = []
+            switch source {
+            case .netease: hot = await app.netease.hotSearches()
+            case .qq: hot = await app.qq.hotSearches()
+            case .bili: hot = await app.bili.hotSearches()
+            case .local: hot = []
+            }
+        }
+        .onChange(of: source) { _, s in
+            app.settings.searchSource = s.rawValue
+            if !tabs.contains(tab) { tab = .songs }
+            songs = .idle; artists = .idle; albums = .idle; playlists = .idle
+            if !submitted.isEmpty { loadTab(force: true) }
         }
         .task(id: query) {
             let kw = query.trimmingCharacters(in: .whitespaces)
-            guard !kw.isEmpty, kw != submitted else { suggestions = []; return }
+            guard !kw.isEmpty, kw != submitted, source == .netease else { suggestions = []; return }
             try? await Task.sleep(nanoseconds: 280_000_000)
             if Task.isCancelled { return }
             let s = await app.netease.suggest(kw)
@@ -169,24 +198,61 @@ struct SearchView: View {
     private func loadTab(force: Bool = false) {
         let kw = submitted
         guard !kw.isEmpty else { return }
-        let api = app.netease
+        let src = source
+        let ne = app.netease, qq = app.qq, bili = app.bili
         switch tab {
         case .songs:
             guard force || songs.value == nil else { return }
             songs = .loading
-            Task { do { songs = .done(try await api.search(kw)) } catch { songs = .failed(error.localizedDescription) } }
+            if src == .local {
+                songs = .done(app.localSongs.filter {
+                    $0.title.localizedCaseInsensitiveContains(kw) || $0.artist.localizedCaseInsensitiveContains(kw) || $0.album.localizedCaseInsensitiveContains(kw)
+                })
+                return
+            }
+            Task {
+                do {
+                    let r: [Song]
+                    switch src {
+                    case .qq: r = try await qq.search(kw)
+                    case .bili: r = try await bili.search(kw)
+                    default: r = try await ne.search(kw)
+                    }
+                    if source == src && submitted == kw { songs = .done(r) }
+                } catch { songs = .failed(error.localizedDescription) }
+            }
         case .artists:
             guard force || artists.value == nil else { return }
             artists = .loading
-            Task { do { artists = .done(try await api.searchArtists(kw)) } catch { artists = .failed(error.localizedDescription) } }
+            Task {
+                do {
+                    let r: [Artist]
+                    switch src {
+                    case .qq: r = try await qq.searchArtists(kw)
+                    case .bili: r = try await bili.searchUsers(kw)
+                    default: r = try await ne.searchArtists(kw)
+                    }
+                    if source == src && submitted == kw { artists = .done(r) }
+                } catch { artists = .failed(error.localizedDescription) }
+            }
         case .albums:
             guard force || albums.value == nil else { return }
             albums = .loading
-            Task { do { albums = .done(try await api.searchAlbums(kw)) } catch { albums = .failed(error.localizedDescription) } }
+            Task {
+                do {
+                    let r = try await (src == .qq ? qq.searchAlbums(kw) : ne.searchAlbums(kw))
+                    if source == src && submitted == kw { albums = .done(r) }
+                } catch { albums = .failed(error.localizedDescription) }
+            }
         case .playlists:
             guard force || playlists.value == nil else { return }
             playlists = .loading
-            Task { do { playlists = .done(try await api.searchPlaylists(kw)) } catch { playlists = .failed(error.localizedDescription) } }
+            Task {
+                do {
+                    let r = try await (src == .qq ? qq.searchPlaylists(kw) : ne.searchPlaylists(kw))
+                    if source == src && submitted == kw { playlists = .done(r) }
+                } catch { playlists = .failed(error.localizedDescription) }
+            }
         }
     }
 }

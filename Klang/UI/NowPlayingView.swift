@@ -10,6 +10,9 @@ struct NowPlayingView: View {
     @State private var queueSheet = false
     @State private var commentsSheet = false
     @State private var offsetSheet = false
+    @State private var playlistSheet = false
+    @State private var effectsSheet = false
+    @State private var shareSheet = false
     @State private var dragY: CGFloat = 0
 
     var body: some View {
@@ -45,7 +48,7 @@ struct NowPlayingView: View {
                 }
         )
         .task(id: song?.key) {
-            guard let song, let img = await ImageLoader.shared.image(song.coverUrl, size: 200) else {
+            guard app.settings.coverTheme, let song, let img = await ImageLoader.shared.image(song.coverUrl, size: 200) else {
                 palette = .default
                 return
             }
@@ -55,6 +58,17 @@ struct NowPlayingView: View {
         .sheet(isPresented: $queueSheet) { QueueSheet() }
         .sheet(isPresented: $commentsSheet) { CommentsSheet() }
         .sheet(isPresented: $offsetSheet) { LyricOffsetSheet() }
+        .sheet(isPresented: $playlistSheet) {
+            if let s = song { AddToPlaylistSheet(songs: [s]) }
+        }
+        .sheet(isPresented: $shareSheet) {
+            if let s = song, case .ready(let lines) = app.lyrics { LyricShareSheet(song: s, lines: lines) }
+        }
+        .sheet(isPresented: $effectsSheet) {
+            NavigationStack { EffectsView() }.presentationDetents([.large])
+        }
+        .onAppear { UIApplication.shared.isIdleTimerDisabled = app.settings.keepScreenOn }
+        .onDisappear { UIApplication.shared.isIdleTimerDisabled = false }
         .preferredColorScheme(.dark)
         .statusBarHidden(false)
     }
@@ -86,14 +100,30 @@ struct NowPlayingView: View {
     private func moreMenu(_ song: Song?) -> some View {
         Menu {
             if let song {
-                if !song.isLocal, let id = song.artistId, !song.artist.isBlank {
-                    Button { app.push(.artist(song.source, id, song.artist)) } label: { Label("歌手：\(song.artist)", systemImage: "person") }
+                Button { playlistSheet = true } label: { Label("加入歌单", systemImage: "text.badge.plus") }
+                if !song.isLocal {
+                    if app.downloads.keys.contains(song.key) {
+                        Label("已下载", systemImage: "checkmark.circle")
+                    } else {
+                        Button { app.download([song]) } label: { Label("下载", systemImage: "arrow.down.circle") }
+                    }
+                }
+                if !song.isLocal, !song.artist.isBlank {
+                    Button { app.openArtistByName(song) } label: { Label("歌手：\(song.artist)", systemImage: "person") }
                 }
                 if !song.isLocal, let id = song.cloudAlbumId, !song.album.isBlank {
                     Button { app.push(.album(song.source, id, song.album)) } label: { Label("专辑：\(song.album)", systemImage: "square.stack") }
                 }
+                if song.isLocal || app.downloads.keys.contains(song.key) {
+                    Button { app.push(.quality(song)) } label: { Label("音质检测", systemImage: "waveform.badge.magnifyingglass") }
+                }
             }
+            Button { effectsSheet = true } label: { Label("音效与均衡器", systemImage: "slider.vertical.3") }
             Button { offsetSheet = true } label: { Label("歌词时间校准", systemImage: "timer") }
+            Button { app.reloadLyrics() } label: { Label("重新查找歌词", systemImage: "arrow.clockwise") }
+            if case .ready = app.lyrics {
+                Button { shareSheet = true } label: { Label("歌词卡片", systemImage: "photo.on.rectangle") }
+            }
             Menu {
                 ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { s in
                     Button { app.player.setSpeed(Float(s)) } label: {
@@ -135,7 +165,7 @@ struct NowPlayingView: View {
                 HStack(spacing: 0) {
                     Text(song?.artistText ?? "").foregroundStyle(.white.opacity(0.75)).lineLimit(1)
                         .onTapGesture {
-                            if let s = song, !s.isLocal, let id = s.artistId { app.push(.artist(s.source, id, s.artist)) }
+                            if let s = song, !s.isLocal, !s.artist.isBlank { app.openArtistByName(s) }
                         }
                     if let a = song?.album, !a.isEmpty {
                         Text(" · ").foregroundStyle(.white.opacity(0.5))
@@ -148,19 +178,21 @@ struct NowPlayingView: View {
                 .font(.body)
             }
             Spacer()
-            if let song, song.source == .netease {
-                if app.player.fmActive {
+            if let song {
+                if song.source == .netease && app.player.fmActive {
                     Button { app.fmTrashCurrent() } label: { Image(systemName: "hand.thumbsdown").frame(width: 44, height: 44) }
                         .foregroundStyle(.white.opacity(0.8))
                 }
                 let liked = app.isLiked(song)
-                Button { Haptics.toggle(); app.toggleLike(song) } label: {
+                Button { app.toggleLike(song) } label: {
                     Image(systemName: liked ? "heart.fill" : "heart").font(.title3)
                         .foregroundStyle(liked ? Color(red: 1, green: 0.35, blue: 0.43) : .white)
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 44, height: 44)
                 }
-                Button { commentsSheet = true } label: { Image(systemName: "bubble.left").font(.title3).frame(width: 44, height: 44) }
+                if song.source == .netease {
+                    Button { commentsSheet = true } label: { Image(systemName: "bubble.left").font(.title3).frame(width: 44, height: 44) }
+                }
             }
         }
         .padding(.leading, 24)

@@ -1,6 +1,8 @@
 import SwiftUI
 
-private let lyricFont = Font.system(size: 26, weight: .bold)
+@MainActor private var lyricFont: Font {
+    Font.system(size: [22, 26, 31][min(2, max(0, Settings.shared.lyricSize))], weight: .bold)
+}
 
 /// 平滑后的当前句下标：句子只往前走；只有进度明显倒退（拖动、上一首）时才回到前面的句子，
 /// 避免卡在换句边界时两句之间来回跳。

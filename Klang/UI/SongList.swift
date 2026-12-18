@@ -9,6 +9,13 @@ enum Route: Hashable {
     case login(SongSource)
     case recent
     case settings
+    case localPlaylist(String)
+    case localGroup(String, [Song])
+    case downloads
+    case effects
+    case stats
+    case quality(Song)
+    case storage
 }
 
 /// 一首歌的操作菜单（长按或点“更多”）。
@@ -22,20 +29,39 @@ struct SongMenuItems: View {
             Button { app.player.playNext(song); app.showToast("将在下一首播放") } label: { Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward") }
             Button { app.player.addToQueue([song]); app.showToast("已加入播放队列") } label: { Label("加入播放队列", systemImage: "text.badge.plus") }
         }
-        if song.source == .netease {
-            let liked = app.isLiked(song)
-            Button { app.toggleLike(song) } label: { Label(liked ? "取消喜欢" : "喜欢", systemImage: liked ? "heart.slash" : "heart") }
+        let liked = app.isLiked(song)
+        Button { app.toggleLike(song) } label: {
+            Label(liked ? (song.source == .netease && app.neteaseAccount != nil ? "取消喜欢" : "取消收藏") : (song.source == .netease && app.neteaseAccount != nil ? "喜欢" : "收藏"),
+                  systemImage: liked ? "heart.slash" : "heart")
+        }
+        Button { AddToPlaylistSheet.present(app, [song]) } label: { Label("加入歌单", systemImage: "music.note.list") }
+        if !song.isLocal && !song.unavailable {
+            if app.downloads.keys.contains(song.key) {
+                Button(role: .destructive) { app.downloads.delete(song.key) } label: { Label("删除下载", systemImage: "trash") }
+            } else {
+                Button { app.download([song]) } label: { Label("下载", systemImage: "arrow.down.circle") }
+            }
         }
         if !song.isLocal {
-            if !song.artist.isBlank, let id = song.artistId {
-                Button { app.push(.artist(song.source, id, song.artist)) } label: { Label("歌手：\(song.artist)", systemImage: "person") }
+            if !song.artist.isBlank {
+                Button { app.openArtistByName(song) } label: { Label("歌手：\(song.artist)", systemImage: "person") }
             }
             if !song.album.isBlank, let id = song.cloudAlbumId {
                 Button { app.push(.album(song.source, id, song.album)) } label: { Label("专辑：\(song.album)", systemImage: "square.stack") }
             }
+        } else {
+            if !song.artist.isBlank {
+                Button { app.push(.localGroup(song.artist, app.localSongs.filter { $0.artist == song.artist })) } label: { Label("歌手：\(song.artist)", systemImage: "person") }
+            }
+            if !song.album.isBlank {
+                Button { app.push(.localGroup(song.album, app.localSongs.filter { $0.album == song.album })) } label: { Label("专辑：\(song.album)", systemImage: "square.stack") }
+            }
+        }
+        if song.isLocal || app.downloads.keys.contains(song.key) {
+            Button { app.push(.quality(song)) } label: { Label("音质检测", systemImage: "waveform.badge.magnifyingglass") }
         }
         if let onRemove {
-            Button(role: .destructive, action: onRemove) { Label("从歌单移除", systemImage: "trash") }
+            Button(role: .destructive, action: onRemove) { Label("从歌单移除", systemImage: "minus.circle") }
         }
     }
 }
@@ -45,6 +71,7 @@ struct SongRow: View {
     var song: Song
     var index: Int? = nil
     var showSource = true
+    var onRemove: (() -> Void)? = nil
     var onTap: () -> Void
 
     var body: some View {
@@ -61,6 +88,9 @@ struct SongRow: View {
                     .lineLimit(1)
                 HStack(spacing: 6) {
                     if showSource && !song.isLocal { Text(song.source.badge).font(.caption2).foregroundStyle(Color.accentColor) }
+                    if app.downloads.keys.contains(song.key) {
+                        Image(systemName: "arrow.down.circle.fill").font(.caption2).foregroundStyle(.green)
+                    }
                     if song.vip { Tag(text: "VIP", color: .orange) }
                     if song.unavailable { Tag(text: "无版权", color: .red) }
                     Text(song.subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
@@ -73,7 +103,7 @@ struct SongRow: View {
                 Text(formatDuration(song.durationMs)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
             }
             Menu {
-                SongMenuItems(song: song)
+                SongMenuItems(song: song, onRemove: onRemove)
             } label: {
                 Image(systemName: "ellipsis").foregroundStyle(.secondary).frame(width: 32, height: 40).contentShape(Rectangle())
             }
@@ -84,7 +114,7 @@ struct SongRow: View {
         .contentShape(Rectangle())
         .opacity(song.unavailable ? 0.4 : 1)
         .onTapGesture(perform: onTap)
-        .contextMenu { SongMenuItems(song: song) }
+        .contextMenu { SongMenuItems(song: song, onRemove: onRemove) }
     }
 }
 
@@ -109,6 +139,9 @@ struct SongCollectionView: View {
     var songs: Load<[Song]>
     var showSource = true
     var onRetry: (() -> Void)? = nil
+    /// 本地歌单：从歌单移除
+    var onRemove: ((Song) -> Void)? = nil
+    var extraMenu: AnyView? = nil
 
     var body: some View {
         ScrollView {
@@ -120,7 +153,7 @@ struct SongCollectionView: View {
                         CenterMessage(title: "这里还没有歌曲")
                     } else {
                         ForEach(Array(list.enumerated()), id: \.offset) { i, s in
-                            SongRow(song: s, index: i + 1, showSource: showSource) { app.play(list, i) }
+                            SongRow(song: s, index: i + 1, showSource: showSource, onRemove: onRemove.map { f in { f(s) } }) { app.play(list, i) }
                         }
                     }
                 case .failed(let msg):
@@ -133,6 +166,20 @@ struct SongCollectionView: View {
         }
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                let list = songs.value ?? []
+                Menu {
+                    Button { app.player.addToQueue(list); app.showToast("已加入播放队列") } label: { Label("全部加入播放队列", systemImage: "text.badge.plus") }
+                    Button { AddToPlaylistSheet.present(app, list) } label: { Label("全部加入歌单", systemImage: "music.note.list") }
+                    if list.contains(where: { !$0.isLocal }) {
+                        Button { app.download(list) } label: { Label("全部下载", systemImage: "arrow.down.circle") }
+                    }
+                    if let extraMenu { extraMenu }
+                } label: { Image(systemName: "ellipsis.circle") }
+                .disabled(list.isEmpty && extraMenu == nil)
+            }
+        }
     }
 
     private var header: some View {
@@ -194,6 +241,20 @@ struct RouteView: View {
             LoginView(source: src)
         case .settings:
             SettingsView()
+        case .localPlaylist(let id):
+            LocalPlaylistView(id: id)
+        case .localGroup(let title, let songs):
+            SongCollectionView(title: title, subtitle: "\(songs.count) 首", coverUrl: nil, songs: .done(songs), showSource: false)
+        case .downloads:
+            DownloadsView()
+        case .effects:
+            EffectsView()
+        case .stats:
+            StatsView()
+        case .quality(let s):
+            QualityView(song: s)
+        case .storage:
+            StorageView()
         }
     }
 }

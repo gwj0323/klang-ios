@@ -345,6 +345,7 @@ final class Player {
             let asset = AVURLAsset(url: stream.url, options: stream.headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": stream.headers])
             let item = AVPlayerItem(asset: asset)
             item.audioTimePitchAlgorithm = .timeDomain
+            AudioTap.attach(to: item)
             self.observeItem(item)
             self.player.replaceCurrentItem(with: item)
             if resumeAt > 0 { self.seek(to: resumeAt) }
@@ -420,8 +421,8 @@ final class Player {
             return
         }
         var info: [String: Any] = [
-            MPMediaItemPropertyTitle: s.title,
-            MPMediaItemPropertyArtist: s.artist,
+            MPMediaItemPropertyTitle: lyricLine ?? s.title,
+            MPMediaItemPropertyArtist: lyricLine != nil ? "\(s.title) - \(s.artistText)" : s.artist,
             MPMediaItemPropertyAlbumTitle: s.album,
             MPMediaItemPropertyPlaybackDuration: Double(durationMs) / 1000,
             MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(positionMs) / 1000,
@@ -483,6 +484,14 @@ final class Player {
     }
 
     @ObservationIgnored private var pendingResume: Int64 = 0
+
+    /// 锁屏 / 控制中心标题显示的歌词（设置里打开时由 AppModel 更新）
+    @ObservationIgnored var lyricLine: String? {
+        didSet { if lyricLine != oldValue { updateNowPlaying() } }
+    }
+
+    /// 当前播放项（信号路径显示用）
+    var currentAsset: AVAsset? { player.currentItem?.asset }
 
     /// 上次保存的进度（还没真正加载时界面显示用）。
     var restoredPositionMs: Int64 { pendingResume }

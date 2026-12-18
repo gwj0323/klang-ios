@@ -26,6 +26,20 @@ final class Settings {
     var fadePlayPause: Bool { didSet { d.set(fadePlayPause, forKey: "fade_play_pause") } }
     var cacheLimitMb: Int { didSet { d.set(cacheLimitMb, forKey: "cache_limit_mb") } }
     var searchHistory: [String] { didSet { d.set(searchHistory, forKey: "search_history") } }
+    /// 锁屏 / 控制中心 / 车载蓝牙的标题显示当前歌词
+    var lyricsInNowPlaying: Bool { didSet { d.set(lyricsInNowPlaying, forKey: "lyrics_in_notification") } }
+    /// 曲库默认显示的页面
+    var libraryDefaultView: String { didSet { d.set(libraryDefaultView, forKey: "library_default_view") } }
+    /// 搜索默认来源
+    var searchSource: String { didSet { d.set(searchSource, forKey: "search_source") } }
+    /// 歌词字号：0 小 / 1 中 / 2 大
+    var lyricSize: Int { didSet { d.set(lyricSize, forKey: "lyric_size") } }
+    /// 播放页保持屏幕常亮
+    var keepScreenOn: Bool { didSet { d.set(keepScreenOn, forKey: "keep_screen_on") } }
+    /// 只在 Wi-Fi 下下载
+    var downloadWifiOnly: Bool { didSet { d.set(downloadWifiOnly, forKey: "download_wifi_only") } }
+    /// 下载音质跟随播放音质；关闭后统一用无损
+    var downloadQualityLossless: Bool { didSet { d.set(downloadQualityLossless, forKey: "download_lossless") } }
 
     private init() {
         let ud = UserDefaults.standard
@@ -47,6 +61,22 @@ final class Settings {
         fadePlayPause = b("fade_play_pause", true)
         cacheLimitMb = ud.object(forKey: "cache_limit_mb") as? Int ?? 2048
         searchHistory = ud.stringArray(forKey: "search_history") ?? []
+        lyricsInNowPlaying = b("lyrics_in_notification", false)
+        libraryDefaultView = s("library_default_view", "playlists")
+        searchSource = s("search_source", "netease")
+        lyricSize = ud.object(forKey: "lyric_size") as? Int ?? 1
+        keepScreenOn = b("keep_screen_on", false)
+        downloadWifiOnly = b("download_wifi_only", false)
+        downloadQualityLossless = b("download_lossless", false)
+    }
+
+    func quality(for source: SongSource) -> String {
+        switch source {
+        case .netease: return neteaseQuality
+        case .qq: return qqQuality
+        case .bili: return biliQuality
+        case .local: return "lossless"
+        }
     }
 }
 
@@ -59,6 +89,17 @@ enum AppDirs {
     }()
 
     static let caches: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+
+    /// 本地音乐放在“文稿”里：在“文件”App 的“我的 iPhone › Klang”中可见，可以直接拖歌进来。
+    static let documents: URL = {
+        let u = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }()
+
+    /// 离线下载（应用私有，不在“文件”里显示）
+    static var downloads: URL { sub(support, "downloads") }
+    static var localArt: URL { sub(caches, "local_art") }
 
     static func sub(_ base: URL, _ name: String) -> URL {
         let u = base.appendingPathComponent(name, isDirectory: true)

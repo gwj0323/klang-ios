@@ -32,6 +32,13 @@ struct RootView: View {
         .fullScreenCover(isPresented: $app.nowPlayingOpen) {
             nowPlaying
         }
+        .sheet(isPresented: Binding(get: { app.addToPlaylistSongs != nil && !app.nowPlayingOpen }, set: { if !$0 { app.addToPlaylistSongs = nil } })) {
+            AddToPlaylistSheet(songs: app.addToPlaylistSongs ?? [])
+        }
+        .onOpenURL { url in
+            // 从其他 App “用 Klang 打开”的音频：复制进曲库
+            if url.isFileURL { app.importFiles([url]) }
+        }
         .onChange(of: app.player.errorMessage) { _, msg in
             if let msg { app.showToast(msg); app.player.errorMessage = nil }
         }
@@ -41,6 +48,15 @@ struct RootView: View {
             case "search": app.tab = .search
             case "me": app.tab = .me
             case "library": app.tab = .library
+            case "effects": app.tab = .me; app.push(.effects)
+            case "settings": app.tab = .me; app.push(.settings)
+            case "bililogin": app.tab = .me; app.push(.login(.bili))
+            case "biliplay":
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if let songs = app.home.biliHot.value, !songs.isEmpty {
+                    app.play(songs, 0)
+                    app.nowPlayingOpen = true
+                }
             case "nowplaying", "lyrics":
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
                 if let songs = app.home.newSongs.value, !songs.isEmpty {

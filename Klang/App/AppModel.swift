@@ -11,6 +11,10 @@ struct HomeState {
     var newSongs: Load<[Song]> = .idle
     var hotPlaylists: Load<[CloudPlaylist]> = .idle
     var neteasePlaylists: Load<[CloudPlaylist]> = .idle
+    var qqRadar: Load<[Song]> = .idle
+    var qqPlaylists: Load<[CloudPlaylist]> = .idle
+    var biliHot: Load<[Song]> = .idle
+    var biliPlaylists: Load<[CloudPlaylist]> = .idle
 }
 
 enum AppTab: Hashable { case home, library, me, search }
@@ -28,27 +32,42 @@ enum LyricsState: Equatable {
 final class AppModel {
     let settings = Settings.shared
     let player = Player()
+    let playlists = PlaylistStore()
+    let downloads = DownloadStore()
+    let dsp = DspController()
     @ObservationIgnored let netease: NeteaseApi
+    @ObservationIgnored let qq: QQMusicApi
+    @ObservationIgnored let bili = BiliApi()
     @ObservationIgnored let lyricsRepo: LyricsRepository
     @ObservationIgnored let history = HistoryStore()
     @ObservationIgnored let listCache = ListCache()
+    @ObservationIgnored let library = LocalLibrary()
 
     var home = HomeState()
     /// 当前标签和各标签的导航栈
     var tab: AppTab = .home
     var paths: [AppTab: [Route]] = [:]
     var nowPlayingOpen = false
+    /// 要加入歌单的歌（非空时弹出选择歌单）
+    var addToPlaylistSongs: [Song]?
 
     func push(_ r: Route) {
         nowPlayingOpen = false
         paths[tab, default: []].append(r)
     }
+
     var neteaseAccount: NeteaseAccount?
+    var qqAccount: QQAccount?
+    var biliAccount: BiliAccount?
     var neteaseLiked: Set<String> = []
     var recent: [Song] = []
     var lyrics: LyricsState = .none
     var lyricOffset: Int64 = 0
     var toast: String?
+
+    /// 本地音乐
+    var localSongs: [Song] = []
+    var scanning = false
 
     /// 打开的歌单 / 歌手 / 专辑页的数据（按 来源:ID 存）
     var playlistPages: [String: Load<[Song]>] = [:]
@@ -57,24 +76,43 @@ final class AppModel {
 
     init() {
         let n = NeteaseApi()
+        let q = QQMusicApi()
         netease = n
-        lyricsRepo = LyricsRepository(netease: n)
+        qq = q
+        lyricsRepo = LyricsRepository(netease: n, qq: q)
         player.resolver = { [weak self] song in await self?.resolve(song) }
         player.artworkProvider = { song in await ImageLoader.shared.image(song.coverUrl, size: 600) }
         player.onSongChange = { [weak self] prev, song, listened in
             self?.songChanged(prev: prev, song: song, listenedMs: listened)
         }
         player.onNearEnd = { [weak self] song in self?.continuePlaying(after: song) }
+        downloads.resolver = { [weak self] song in
+            guard let self else { throw HTTPError.message("下载不可用") }
+            return try await self.downloadSource(song)
+        }
+        downloads.onFinished = { [weak self] song in
+            guard let self else { return }
+            Task { _ = await self.lyricsRepo.load(song, allowOnline: true) }
+        }
         Task { await bootstrap() }
+        startLyricTitleLoop()
     }
 
     private func bootstrap() async {
         neteaseAccount = await netease.account
+        qqAccount = await qq.account
+        biliAccount = await bili.account
         recent = await history.recentSongs()
+        localSongs = await library.cached()
         if let s = player.current { loadLyrics(s) }
         refreshHome()
+        rescanLibrary()
         await netease.verifyLogin()
         await syncNeteaseAccount()
+        await qq.verifyLogin()
+        await syncQQAccount()
+        await bili.verifyLogin()
+        await syncBiliAccount()
     }
 
     func syncNeteaseAccount() async {
@@ -83,7 +121,30 @@ final class AppModel {
         neteaseAccount = acc
         let liked = await netease.liked
         neteaseLiked = liked ?? []
-        if changed { refreshHome() }
+        if changed { refreshNeteaseHome() }
+    }
+
+    func syncQQAccount() async {
+        let acc = await qq.account
+        let changed = acc != qqAccount
+        qqAccount = acc
+        if changed { refreshQQHome() }
+    }
+
+    func syncBiliAccount() async {
+        let acc = await bili.account
+        let changed = acc != biliAccount
+        biliAccount = acc
+        if changed { refreshBiliHome() }
+    }
+
+    func account(_ s: SongSource) -> (name: String, avatar: String?)? {
+        switch s {
+        case .netease: return neteaseAccount.map { ($0.nickname, $0.avatarUrl) }
+        case .qq: return qqAccount.map { ($0.nickname, nil) }
+        case .bili: return biliAccount.map { ($0.nickname, $0.avatarUrl) }
+        case .local: return nil
+        }
     }
 
     func showToast(_ s: String) {
@@ -97,17 +158,44 @@ final class AppModel {
     // MARK: 播放
 
     private func resolve(_ song: Song) async -> ResolvedStream? {
+        // 下载过的歌优先用本地文件
+        if let f = downloads.fileFor(song.key) { return ResolvedStream(url: f) }
         switch song.source {
-        case .netease:
-            guard let info = await netease.streamInfo(song.id, quality: settings.neteaseQuality),
-                  let url = URL(string: info.url) else { return nil }
-            return ResolvedStream(url: url, headers: ["Referer": "https://music.163.com/", "User-Agent": NeteaseClient.userAgent])
         case .local:
             guard let p = song.localPath else { return nil }
-            return ResolvedStream(url: AppDirs.support.appendingPathComponent(p))
-        case .qq, .bili:
-            return nil
+            let url = AppDirs.documents.appendingPathComponent(p)
+            return FileManager.default.fileExists(atPath: url.path) ? ResolvedStream(url: url) : nil
+        default:
+            guard let (url, headers, _) = try? await remoteSource(song, quality: settings.quality(for: song.source)) else { return nil }
+            return ResolvedStream(url: url, headers: headers)
         }
+    }
+
+    /// 云端歌曲的真实地址和需要的请求头；返回实际音质。
+    private func remoteSource(_ song: Song, quality: String) async throws -> (URL, [String: String], String) {
+        switch song.source {
+        case .netease:
+            guard let info = await netease.streamInfo(song.id, quality: quality), let url = URL(string: info.url) else {
+                throw HTTPError.message("取不到播放地址，可能需要登录或会员")
+            }
+            return (url, ["Referer": "https://music.163.com/", "User-Agent": NeteaseClient.userAgent], info.level)
+        case .qq:
+            guard let s = await qq.streamUrl(song.id, quality: quality, knownMediaMid: song.mediaMid), let url = URL(string: s) else {
+                throw HTTPError.message("取不到播放地址，可能需要登录或会员")
+            }
+            return (url, ["Referer": "https://y.qq.com/", "User-Agent": QQMusicClient.webUA], quality)
+        case .bili:
+            let s = try await bili.streamUrl(song.id, quality: quality)
+            guard let url = URL(string: s) else { throw HTTPError.message("播放地址无效") }
+            return (url, ["Referer": "https://www.bilibili.com/", "User-Agent": BiliApi.userAgent], quality)
+        case .local:
+            throw HTTPError.message("本地歌曲不需要下载")
+        }
+    }
+
+    private func downloadSource(_ song: Song) async throws -> (URL, [String: String], String) {
+        let q = settings.downloadQualityLossless ? "lossless" : settings.quality(for: song.source)
+        return try await remoteSource(song, quality: q)
     }
 
     func play(_ songs: [Song], _ index: Int) { player.play(songs, startAt: index) }
@@ -120,8 +208,9 @@ final class AppModel {
                 recent = await history.recentSongs()
             }
         }
+        player.lyricLine = nil
         if let song {
-            if !recent.contains(where: { $0.key == song.key }) || recent.first?.key != song.key {
+            if recent.first?.key != song.key {
                 recent.removeAll { $0.key == song.key }
                 recent.insert(song, at: 0)
             }
@@ -141,9 +230,15 @@ final class AppModel {
             }
             guard settings.autoContinue, !song.isLocal, player.repeatMode == .off else { return }
             var more: [Song] = []
-            if song.source == .netease {
+            switch song.source {
+            case .netease:
                 more = await netease.similarSongs(song.id)
                 if more.isEmpty, let a = song.artistId { more = await netease.artistTopSongs(a) }
+            case .qq:
+                if let a = song.artistId { more = await qq.artistTopSongs(a) }
+            case .bili:
+                more = await bili.related(song.id)
+            case .local: break
             }
             let have = Set(player.queue.map(\.key))
             player.append(Array(more.filter { !$0.unavailable && !have.contains($0.key) }.shuffled().prefix(15)))
@@ -167,6 +262,23 @@ final class AppModel {
         }
     }
 
+    /// 锁屏标题显示歌词：每 0.3 秒看一下当前句。
+    private func startLyricTitleLoop() {
+        Task { [weak self] in
+            while true {
+                try? await Task.sleep(nanoseconds: 300_000_000)
+                guard let self else { return }
+                guard self.settings.lyricsInNowPlaying, case .ready(let lines) = self.lyrics else {
+                    if self.player.lyricLine != nil { self.player.lyricLine = nil }
+                    continue
+                }
+                let i = LrcParser.activeIndex(lines, self.player.positionMs + self.lyricOffset)
+                let text = i >= 0 ? lines[i].text.trimmingCharacters(in: .whitespaces) : ""
+                self.player.lyricLine = text.isEmpty ? nil : text
+            }
+        }
+    }
+
     // MARK: 睡眠定时
 
     var sleepAt: Date?
@@ -187,13 +299,20 @@ final class AppModel {
         }
     }
 
-    // MARK: 喜欢
+    // MARK: 喜欢 / 收藏
 
-    func isLiked(_ s: Song) -> Bool { s.source == .netease && neteaseLiked.contains(s.id) }
+    /// 网易云歌曲用网易云的“喜欢”；其他来源存到本地“我的收藏”。
+    func isLiked(_ s: Song) -> Bool {
+        s.source == .netease && neteaseAccount != nil ? neteaseLiked.contains(s.id) : playlists.isFavorite(s)
+    }
 
     func toggleLike(_ s: Song) {
-        guard s.source == .netease else { return }
-        guard neteaseAccount != nil else { showToast("登录网易云音乐后才能收藏到“我喜欢”"); return }
+        Haptics.toggle()
+        guard s.source == .netease, neteaseAccount != nil else {
+            let on = playlists.toggleFavorite(s)
+            showToast(on ? "已加入我的收藏" : "已从我的收藏移除")
+            return
+        }
         let like = !isLiked(s)
         if like { neteaseLiked.insert(s.id) } else { neteaseLiked.remove(s.id) }
         Task {
@@ -224,6 +343,14 @@ final class AppModel {
         }
     }
 
+    func reloadLyrics() {
+        guard let s = player.current else { return }
+        Task {
+            await lyricsRepo.clear(s)
+            loadLyrics(s)
+        }
+    }
+
     func nudgeLyricOffset(_ delta: Int64) {
         guard let s = player.current else { return }
         lyricOffset += delta
@@ -247,6 +374,12 @@ final class AppModel {
     // MARK: 首页
 
     func refreshHome() {
+        refreshNeteaseHome()
+        refreshQQHome()
+        refreshBiliHome()
+    }
+
+    private func refreshNeteaseHome() {
         let d = Self.today()
         let loggedIn = neteaseAccount != nil
         refresh(key: "netease_recpl_\(d)_\(loggedIn ? "u" : "g")", fetch: { try await self.netease.recommendPlaylists() }) { self.home.recommendPlaylists = $0 }
@@ -260,6 +393,27 @@ final class AppModel {
             home.neteaseDaily = .idle
             home.neteasePlaylists = .idle
         }
+    }
+
+    private func refreshQQHome() {
+        guard qqAccount != nil else {
+            home.qqRadar = .idle
+            home.qqPlaylists = .idle
+            return
+        }
+        refresh(key: "qq_radar_\(Self.today())", fetch: { try await self.qq.radarRecommend() }) { self.home.qqRadar = $0 }
+        refresh(key: "qq_playlists", fetch: { try await self.qq.userPlaylists() }) { self.home.qqPlaylists = $0 }
+    }
+
+    private func refreshBiliHome() {
+        refresh(key: "bili_hot_\(Self.today())", fetch: { try await self.bili.musicHot() }) { self.home.biliHot = $0 }
+        guard biliAccount != nil else { home.biliPlaylists = .idle; return }
+        refresh(key: "bili_playlists", fetch: { try await self.bili.userPlaylists() }) { self.home.biliPlaylists = $0 }
+    }
+
+    /// 全部云端歌单（我的页 / 曲库用）
+    var cloudPlaylists: [CloudPlaylist] {
+        (home.neteasePlaylists.value ?? []) + (home.qqPlaylists.value ?? []) + (home.biliPlaylists.value ?? [])
     }
 
     /// 先显示缓存，再联网刷新；联网失败而有缓存时保留缓存。
@@ -286,7 +440,7 @@ final class AppModel {
     // MARK: 详情页
 
     func openPlaylist(_ p: CloudPlaylist, force: Bool = false) {
-        let key = "\(p.source.rawValue)_pl_\(p.id)"
+        let key = playlistKey(p)
         if !force, case .done = playlistPages[key] { return }
         Task {
             let cached: [Song]? = await listCache.get(key)
@@ -295,7 +449,9 @@ final class AppModel {
                 let songs: [Song]
                 switch p.source {
                 case .netease: songs = try await netease.playlistTracks(p.id)
-                default: songs = []
+                case .qq: songs = try await qq.playlistTracks(p.id)
+                case .bili: songs = try await bili.playlistTracks(p.id)
+                case .local: songs = []
                 }
                 playlistPages[key] = .done(songs)
                 await listCache.put(key, songs)
@@ -312,7 +468,18 @@ final class AppModel {
         if !force, case .done = artistPages[key] { return }
         artistPages[key] = .loading
         Task {
-            do { artistPages[key] = .done(try await netease.artistPage(id)) } catch { artistPages[key] = .failed(error.localizedDescription) }
+            do {
+                let page: ArtistPage
+                switch source {
+                case .netease: page = try await netease.artistPage(id)
+                case .qq: page = try await qq.artistPage(id)
+                case .bili: page = try await bili.artistPage(id)
+                case .local: throw HTTPError.message("本地歌曲没有歌手页")
+                }
+                artistPages[key] = .done(page)
+            } catch {
+                artistPages[key] = .failed(error.localizedDescription)
+            }
         }
     }
 
@@ -321,18 +488,99 @@ final class AppModel {
         if !force, case .done = albumPages[key] { return }
         albumPages[key] = .loading
         Task {
-            do { albumPages[key] = .done(try await netease.albumPage(id)) } catch { albumPages[key] = .failed(error.localizedDescription) }
+            do {
+                let page: AlbumPage
+                switch source {
+                case .netease: page = try await netease.albumPage(id)
+                case .qq: page = try await qq.albumPage(id)
+                case .bili: page = try await bili.albumPage(id)
+                case .local: throw HTTPError.message("本地歌曲没有专辑页")
+                }
+                albumPages[key] = .done(page)
+            } catch {
+                albumPages[key] = .failed(error.localizedDescription)
+            }
         }
+    }
+
+    /// 歌曲上没有歌手 ID（老缓存）时，按名字搜第一个匹配的歌手。
+    func openArtistByName(_ song: Song) {
+        if let id = song.artistId { push(.artist(song.source, id, song.artist)); return }
+        let first = song.artist.components(separatedBy: CharacterSet(charactersIn: "/、")).first?.trimmingCharacters(in: .whitespaces) ?? song.artist
+        Task {
+            var list: [Artist] = []
+            switch song.source {
+            case .qq: list = (try? await qq.searchArtists(first, limit: 5)) ?? []
+            case .bili: list = (try? await bili.searchUsers(first, limit: 5)) ?? []
+            default: list = (try? await netease.searchArtists(first, limit: 5)) ?? []
+            }
+            let a = list.first { $0.name.caseInsensitiveCompare(first) == .orderedSame } ?? list.first
+            if let a { push(.artist(a.source, a.id, a.name)) } else { showToast("没找到这位歌手") }
+        }
+    }
+
+    // MARK: 本地音乐
+
+    func rescanLibrary() {
+        guard !scanning else { return }
+        scanning = true
+        Task {
+            localSongs = await library.scan()
+            scanning = false
+        }
+    }
+
+    func importFiles(_ urls: [URL]) {
+        Task {
+            let n = await Task.detached { LocalLibrary.importItems(urls) }.value
+            showToast(n > 0 ? "已导入 \(n) 首" : "没有找到可导入的音频文件")
+            rescanLibrary()
+        }
+    }
+
+    func deleteLocal(_ song: Song) {
+        Task {
+            await library.delete(song)
+            localSongs.removeAll { $0.key == song.key }
+        }
+    }
+
+    // MARK: 下载
+
+    func download(_ songs: [Song]) {
+        let n = downloads.enqueue(songs)
+        showToast(n > 0 ? "已加入下载队列（\(n) 首）" : "这些歌已经下载过了")
     }
 
     // MARK: 登录
 
-    func logoutNetease() {
+    func logout(_ source: SongSource) {
         Task {
-            await netease.logout()
-            await listCache.clear(prefix: "netease_")
-            await syncNeteaseAccount()
+            switch source {
+            case .netease:
+                await netease.logout()
+                await listCache.clear(prefix: "netease_")
+                await syncNeteaseAccount()
+            case .qq:
+                await qq.logout()
+                await listCache.clear(prefix: "qq_")
+                await syncQQAccount()
+            case .bili:
+                await bili.logout()
+                await listCache.clear(prefix: "bili_playlists")
+                await syncBiliAccount()
+            case .local: break
+            }
             refreshHome()
+        }
+    }
+
+    func syncAccount(_ source: SongSource) async {
+        switch source {
+        case .netease: await syncNeteaseAccount()
+        case .qq: await syncQQAccount()
+        case .bili: await syncBiliAccount()
+        case .local: break
         }
     }
 }
@@ -403,5 +651,10 @@ actor ListCache {
     func clear(prefix: String) {
         let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
         for f in files where f.lastPathComponent.hasPrefix(prefix) { try? FileManager.default.removeItem(at: f) }
+    }
+
+    func clearAll() {
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for f in files { try? FileManager.default.removeItem(at: f) }
     }
 }

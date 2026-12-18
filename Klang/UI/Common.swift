@@ -27,9 +27,17 @@ final class ImageLoader: @unchecked Sendable {
     }
 
     func image(_ url: String?, size: CGFloat) async -> UIImage? {
-        guard let url, let u = URL(string: url) else { return nil }
+        guard let url else { return nil }
         let key = "\(url)#\(Int(size))" as NSString
         if let m = memory.object(forKey: key) { return m }
+        // 本地歌曲的内嵌封面（读标签时存到缓存目录）
+        if url.hasPrefix("localart:") {
+            let file = AppDirs.localArt.appendingPathComponent(String(url.dropFirst("localart:".count)))
+            guard let data = try? Data(contentsOf: file), let img = Self.downsample(data, maxPixel: size * UIScreen.main.scale) else { return nil }
+            memory.setObject(img, forKey: key)
+            return img
+        }
+        guard let u = URL(string: url) else { return nil }
         var req = URLRequest(url: u)
         if NetGuard.isBili(url) { req.setValue("https://www.bilibili.com/", forHTTPHeaderField: "Referer") }
         guard let (data, _) = try? await session.data(for: req) else { return nil }

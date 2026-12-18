@@ -26,6 +26,14 @@ targets:
         UIApplicationSupportsIndirectInputEvents: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
+        # 文稿目录在“文件”App 里可见（我的 iPhone › Klang），可以直接把歌拖进来
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: false
+        # 其他 App 里“用 Klang 打开”音频文件
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Audio
+            LSHandlerRank: Alternate
+            LSItemContentTypes: [public.audio]
         NSPhotoLibraryAddUsageDescription: 把登录二维码或歌词卡片保存到相册
         # 网易云部分封面和音频地址只有 http，只对网易云自己的域名放行
         NSAppTransportSecurity:
