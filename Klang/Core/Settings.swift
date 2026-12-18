@@ -28,8 +28,9 @@ final class Settings {
     var searchHistory: [String] { didSet { d.set(searchHistory, forKey: "search_history") } }
 
     private init() {
-        func b(_ k: String, _ def: Bool) -> Bool { d.object(forKey: k) as? Bool ?? def }
-        func s(_ k: String, _ def: String) -> String { d.string(forKey: k) ?? def }
+        let ud = UserDefaults.standard
+        let b: (String, Bool) -> Bool = { k, def in ud.object(forKey: k) as? Bool ?? def }
+        let s: (String, String) -> String = { k, def in ud.string(forKey: k) ?? def }
         onlineLyrics = b("online_lyrics", true)
         neteaseQuality = s("netease_quality", "lossless")
         qqQuality = s("qq_quality", "lossless")
@@ -44,8 +45,8 @@ final class Settings {
         pauseOnNoisy = b("pause_on_noisy", true)
         mixWithOthers = b("mix_with_others", false)
         fadePlayPause = b("fade_play_pause", true)
-        cacheLimitMb = d.object(forKey: "cache_limit_mb") as? Int ?? 2048
-        searchHistory = d.stringArray(forKey: "search_history") ?? []
+        cacheLimitMb = ud.object(forKey: "cache_limit_mb") as? Int ?? 2048
+        searchHistory = ud.stringArray(forKey: "search_history") ?? []
     }
 }
 
