@@ -1,0 +1,42 @@
+name: Klang
+options:
+  bundleIdPrefix: io.github.gwj0323
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  Klang:
+    type: application
+    platform: iOS
+    sources:
+      - path: Klang
+    info:
+      path: Klang/Info.plist
+      properties:
+        CFBundleDisplayName: Klang
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UILaunchScreen: {}
+        UIBackgroundModes: [audio]
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        ITSAppUsesNonExemptEncryption: false
+        # 网易云部分封面和音频地址只有 http，只对网易云自己的域名放行
+        NSAppTransportSecurity:
+          NSExceptionDomains:
+            126.net: { NSIncludesSubdomains: true, NSExceptionAllowsInsecureHTTPLoads: true }
+            127.net: { NSIncludesSubdomains: true, NSExceptionAllowsInsecureHTTPLoads: true }
+            163.com: { NSIncludesSubdomains: true, NSExceptionAllowsInsecureHTTPLoads: true }
+            netease.com: { NSIncludesSubdomains: true, NSExceptionAllowsInsecureHTTPLoads: true }
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.gwj0323.klang
+        TARGETED_DEVICE_FAMILY: "1"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        CODE_SIGN_IDENTITY: ""
