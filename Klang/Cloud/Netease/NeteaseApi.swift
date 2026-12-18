@@ -11,6 +11,8 @@ struct StreamInfo {
     var level: String
     var type: String
     var bitrate: Int
+    /// 会员歌给的只是 30 秒左右的试听片段
+    var trial: Bool = false
 }
 
 /// 网易云业务层，对应安卓版 NeteaseApi：登录、喜欢、歌单、推荐、搜索、音源、歌词、评论、私人 FM。
@@ -489,7 +491,8 @@ actor NeteaseApi {
             if res.int("code") == 200, let url = item?.str("url"), NetGuard.isNetease(url) {
                 var level = item?.str("level") ?? lvl
                 if level.count > 16 || !level.allSatisfy({ $0.isLetter || $0.isNumber }) { level = lvl }
-                return StreamInfo(url: url, level: level, type: (item?.str("type") ?? "mp3").lowercased(), bitrate: item?.int("br") ?? 0)
+                return StreamInfo(url: url, level: level, type: (item?.str("type") ?? "mp3").lowercased(), bitrate: item?.int("br") ?? 0,
+                                  trial: item?.obj("freeTrialInfo") != nil)
             }
         }
         return nil

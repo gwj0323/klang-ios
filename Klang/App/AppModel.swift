@@ -64,6 +64,8 @@ final class AppModel {
     var lyrics: LyricsState = .none
     var lyricOffset: Int64 = 0
     var toast: String?
+    /// 换源播放的歌：歌曲 key -> 实际来源平台（播放页显示）
+    var altSource: [String: SongSource] = [:]
 
     /// 本地音乐
     var localSongs: [Song] = []
@@ -166,13 +168,54 @@ final class AppModel {
             let url = AppDirs.documents.appendingPathComponent(p)
             return FileManager.default.fileExists(atPath: url.path) ? ResolvedStream(url: url) : nil
         default:
-            let quality = settings.quality(for: song.source)
-            let cacheKey = "\(song.key)|\(quality)"
-            // 以前完整听过、还在缓存里的，直接放本地文件，不用联网
-            if AudioCache.enabled, let f = AudioCache.file(for: cacheKey) { return ResolvedStream(url: f) }
-            guard let (url, headers, _) = try? await remoteSource(song, quality: quality) else { return nil }
-            return ResolvedStream(url: url, headers: headers, cacheKey: cacheKey)
+            if let s = await streamFor(song) {
+                altSource[song.key] = nil
+                if !s.trial { return s.stream }
+                // 只给了试听片段：先找别的平台的完整版，找不到再放试听
+                return await alternative(for: song) ?? s.stream
+            }
+            return await alternative(for: song)
         }
+    }
+
+    /// 这首歌在自己平台上的地址。trial = 只是会员歌的试听片段。
+    private func streamFor(_ song: Song) async -> (stream: ResolvedStream, trial: Bool)? {
+        let quality = settings.quality(for: song.source)
+        let cacheKey = "\(song.key)|\(quality)"
+        // 以前完整听过、还在缓存里的，直接放本地文件，不用联网
+        if AudioCache.enabled, let f = AudioCache.file(for: cacheKey) { return (ResolvedStream(url: f), false) }
+        if song.source == .netease {
+            guard let info = await netease.streamInfo(song.id, quality: quality), let url = URL(string: info.url) else { return nil }
+            let headers = ["Referer": "https://music.163.com/", "User-Agent": NeteaseClient.userAgent]
+            // 试听片段不进缓存，免得以后一直放到半截
+            return (ResolvedStream(url: url, headers: headers, cacheKey: info.trial ? nil : cacheKey), info.trial)
+        }
+        guard let (url, headers, _) = try? await remoteSource(song, quality: quality) else { return nil }
+        return (ResolvedStream(url: url, headers: headers, cacheKey: cacheKey), false)
+    }
+
+    /// 换源：按歌名和歌手去其他平台搜同一首，能放就用它。
+    private func alternative(for song: Song) async -> ResolvedStream? {
+        guard settings.autoSwitchSource else { return nil }
+        let firstArtist = song.artist.split(whereSeparator: { "/、,&".contains($0) }).first.map(String.init) ?? ""
+        let kw = "\(song.title) \(firstArtist)".trimmingCharacters(in: .whitespaces)
+        for src in [SongSource.netease, .qq, .bili] where src != song.source {
+            let found: [Song]
+            switch src {
+            case .netease: found = (try? await netease.search(kw, limit: 10)) ?? []
+            case .qq: found = (try? await qq.search(kw, limit: 10)) ?? []
+            case .bili: found = (try? await bili.search(kw)) ?? []
+            case .local: found = []
+            }
+            for cand in SourceMatch.candidates(for: song, in: found, loose: src == .bili).prefix(2) {
+                if let s = await streamFor(cand), !s.trial {
+                    altSource[song.key] = src
+                    showToast("《\(song.title)》已换成\(src.label)的音源")
+                    return s.stream
+                }
+            }
+        }
+        return nil
     }
 
     /// 云端歌曲的真实地址和需要的请求头；返回实际音质。
@@ -290,16 +333,37 @@ final class AppModel {
     var sleepAt: Date?
     @ObservationIgnored private var sleepTask: Task<Void, Never>?
 
+    /// 到点后不立刻停，等这首放完（设置里记住）
+    var sleepFinishSong: Bool = UserDefaults.standard.bool(forKey: "sleep_finish_song") {
+        didSet { UserDefaults.standard.set(sleepFinishSong, forKey: "sleep_finish_song") }
+    }
+    /// 睡眠定时是否在起作用（计时中，或已到点在等这首放完）
+    var sleepActive: Bool { sleepAt != nil || player.stopAfterCurrent }
+
+    /// 放完当前这首就停。
+    func sleepAfterCurrentSong() {
+        sleepTask?.cancel()
+        sleepAt = nil
+        player.stopAfterCurrent = true
+        showToast("这首放完后停止")
+    }
+
     /// 到点暂停；0 = 关闭。
     func setSleepTimer(minutes: Int) {
         sleepTask?.cancel()
+        player.stopAfterCurrent = false
         guard minutes > 0 else { sleepAt = nil; showToast("已关闭睡眠定时"); return }
         let at = Date().addingTimeInterval(Double(minutes) * 60)
         sleepAt = at
-        showToast("\(minutes) 分钟后暂停播放")
+        showToast(sleepFinishSong ? "\(minutes) 分钟后，放完那首歌再停" : "\(minutes) 分钟后暂停播放")
         sleepTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
             guard !Task.isCancelled, let self else { return }
+            if self.sleepFinishSong && self.player.isPlaying {
+                self.sleepAt = nil
+                self.player.stopAfterCurrent = true
+                return
+            }
             self.player.pause()
             self.sleepAt = nil
         }

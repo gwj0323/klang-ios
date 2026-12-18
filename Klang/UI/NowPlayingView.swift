@@ -44,15 +44,7 @@ struct NowPlayingView: View {
             }
             .foregroundStyle(.white)
         }
-        .offset(y: dragY)
-        .gesture(
-            DragGesture(minimumDistance: 24)
-                .onChanged { v in if v.translation.height > 0 && abs(v.translation.height) > abs(v.translation.width) { dragY = v.translation.height } }
-                .onEnded { v in
-                    if v.translation.height > 160 || v.predictedEndTranslation.height > 400 { dismiss() }
-                    withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { dragY = 0 }
-                }
-        )
+        .modifier(LegacyDragDismiss(dragY: $dragY) { dismiss() })
         .onAppear {
             // 取色在切歌时就做好了，打开时直接用，不在动画过程中再算再渐变
             palette = app.settings.coverTheme ? (PaletteCache.get(song?.coverUrl) ?? .default) : .default
@@ -95,7 +87,7 @@ struct NowPlayingView: View {
                 Button { dismiss() } label: { Image(systemName: "chevron.down").font(.title3.weight(.semibold)).frame(width: 44, height: 44) }
                 Spacer()
                 VStack(spacing: 2) {
-                    Text(app.player.fmActive ? "私人 FM" : (song?.source.label ?? "")).font(.footnote).foregroundStyle(.white.opacity(0.8))
+                    Text(sourceLine(song)).font(.footnote).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
                     HStack(spacing: 10) {
                         ForEach(Array(["封面", "歌词"].enumerated()), id: \.offset) { i, label in
                             Button { withAnimation { page = i } } label: {
@@ -149,16 +141,10 @@ struct NowPlayingView: View {
                     }
                     .pickerStyle(.menu)
                     Menu {
-                        ForEach([15, 30, 45, 60, 90], id: \.self) { m in
-                            Button("\(m) 分钟") { app.setSleepTimer(minutes: m) }
-                        }
-                        if app.sleepAt != nil {
-                            Divider()
-                            Button("关闭定时", role: .destructive) { app.setSleepTimer(minutes: 0) }
-                        }
+                        SleepMenuItems()
                     } label: {
                         Label("睡眠定时", systemImage: "moon.zzz")
-                        if let at = app.sleepAt { Text("\(max(1, Int(at.timeIntervalSinceNow / 60) + 1)) 分钟后") }
+                        if let s = SleepMenuItems.status(app) { Text(s) }
                     }
                 }
 
@@ -188,6 +174,14 @@ struct NowPlayingView: View {
         } label: {
             Image(systemName: "ellipsis").font(.title3).frame(width: 44, height: 44)
         }
+    }
+
+    /// 顶部小字：来源；换源播放时注明实际用的哪个平台
+    private func sourceLine(_ song: Song?) -> String {
+        guard let song else { return "" }
+        let base = app.player.fmActive ? "私人 FM" : song.source.label
+        if let alt = app.altSource[song.key] { return "\(base) · 由\(alt.label)播放" }
+        return base
     }
 
     private var lyricsReady: Bool {
@@ -308,8 +302,20 @@ struct NowPlayingView: View {
 
     private var bottomRow: some View {
         HStack {
-            Button { app.setSleepTimer(minutes: app.sleepAt == nil ? 30 : 0) } label: {
-                Image(systemName: "moon.zzz").foregroundStyle(app.sleepAt != nil ? palette.accent : .white.opacity(0.6)).frame(width: 44, height: 44)
+            // 点开选时间；定时中图标变色，旁边显示还剩多久
+            Menu {
+                SleepMenuItems()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: app.sleepActive ? "moon.zzz.fill" : "moon.zzz")
+                    if app.sleepActive {
+                        TimelineView(.periodic(from: .now, by: 20)) { _ in
+                            Text(SleepMenuItems.status(app) ?? "").font(.caption.monospacedDigit())
+                        }
+                    }
+                }
+                .foregroundStyle(app.sleepActive ? palette.accent : .white.opacity(0.6))
+                .frame(minWidth: 44, minHeight: 44)
             }
             Spacer()
             Button { queueSheet = true } label: {
@@ -322,6 +328,72 @@ struct NowPlayingView: View {
 }
 
 extension Song: Identifiable {}
+
+/// 下滑关闭播放页。
+/// iOS 18 起用系统放大转场自带的手势：边拖边缩小回迷你播放条的封面，和打开动画对得上，这里什么都不加。
+/// iOS 17 没有这个，自己做：跟手下移、同时缩小并加圆角，松手按距离和速度决定关不关。
+private struct LegacyDragDismiss: ViewModifier {
+    @Binding var dragY: CGFloat
+    var onDismiss: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content
+        } else {
+            let progress = min(1, max(0, dragY / 600))
+            content
+                .clipShape(RoundedRectangle(cornerRadius: 40 * progress, style: .continuous))
+                .scaleEffect(1 - 0.12 * progress, anchor: .top)
+                .offset(y: dragY * 0.85)
+                .simultaneousGesture(
+                    DragGesture(minimumDistance: 16)
+                        .onChanged { v in
+                            if v.translation.height > 0 && abs(v.translation.height) > abs(v.translation.width) { dragY = v.translation.height }
+                        }
+                        .onEnded { v in
+                            if v.translation.height > 140 || v.predictedEndTranslation.height > 380 {
+                                onDismiss()
+                            } else {
+                                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 }
+                            }
+                        }
+                )
+        }
+    }
+}
+
+/// 睡眠定时的菜单项（播放页左下角和“更多”里共用）。
+struct SleepMenuItems: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        Section {
+            ForEach([15, 30, 45, 60, 90], id: \.self) { m in
+                Button("\(m) 分钟") { app.setSleepTimer(minutes: m) }
+            }
+            Button { app.sleepAfterCurrentSong() } label: {
+                Label("播完当前歌曲", systemImage: app.player.stopAfterCurrent && app.sleepAt == nil ? "checkmark" : "music.note")
+            }
+        }
+        Section {
+            Toggle("到点后放完这首再停", isOn: Binding(get: { app.sleepFinishSong }, set: { app.sleepFinishSong = $0 }))
+        }
+        if app.sleepActive {
+            Section {
+                Button("关闭定时", role: .destructive) { app.setSleepTimer(minutes: 0) }
+            }
+        }
+    }
+
+    /// “23 分钟”“这首放完”之类的状态文字；没开定时返回 nil。
+    @MainActor static func status(_ app: AppModel) -> String? {
+        if let at = app.sleepAt {
+            let m = max(1, Int(at.timeIntervalSinceNow / 60) + 1)
+            return "\(m) 分钟"
+        }
+        return app.player.stopAfterCurrent ? "这首放完" : nil
+    }
+}
 
 /// 封面取色结果按封面地址缓存。切歌时就算好，播放页打开时同步取。
 @MainActor
@@ -378,8 +450,22 @@ struct SeekBar: View {
                 HStack {
                     Text(formatDuration(Int64(frac * dur)))
                     Spacer()
+                    // 实际拿到的音质（读音频轨道得出，不是设置里选的）
+                    if let q = p.qualityTag {
+                        HStack(spacing: 3) {
+                            if q == "无损" || q == "Hi-Res" { Image(systemName: "waveform").font(.system(size: 9, weight: .bold)) }
+                            Text(q).font(.system(size: 11, weight: .semibold))
+                        }
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 2)
+                        .background(.white.opacity(0.14), in: Capsule())
+                        .foregroundStyle(.white.opacity(0.85))
+                        .transition(.opacity)
+                    }
+                    Spacer()
                     Text(formatDuration(p.durationMs))
                 }
+                .animation(.easeOut(duration: 0.25), value: p.qualityTag)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.white.opacity(0.7))
             }

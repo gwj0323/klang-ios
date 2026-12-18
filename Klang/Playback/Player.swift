@@ -43,7 +43,20 @@ final class Player {
     @ObservationIgnored var onNearEnd: ((Song) -> Void)?
     @ObservationIgnored var artworkProvider: ((Song) async -> UIImage?)?
 
-    @ObservationIgnored private let player = AVPlayer()
+    /// 实际在放的音质（读音频轨道得出）：“Hi-Res”“无损”“320k”“杜比”等
+    private(set) var qualityTag: String?
+    /// 播完这首就停（睡眠定时到点 / 用户选“播完当前歌曲”）
+    var stopAfterCurrent = false {
+        didSet { if stopAfterCurrent { dropPreloaded() } }
+    }
+
+    /// AVQueuePlayer：下一首提前排在后面，当前这首放完无缝接上
+    @ObservationIgnored private let player = AVQueuePlayer()
+    /// 预先解析好的下一首地址（地址有时效，10 分钟内有效）
+    @ObservationIgnored private var prefetched: (key: String, stream: ResolvedStream, at: Date)?
+    /// 已经排进 AVQueuePlayer 等着接上的下一首
+    @ObservationIgnored private var preloaded: (key: String, item: AVPlayerItem, loader: CachingLoader?)?
+    @ObservationIgnored private var prefetchTask: Task<Void, Never>?
     /// 随机播放顺序：order[i] 是 queue 下标
     @ObservationIgnored private var order: [Int] = []
     @ObservationIgnored private var observers: [NSKeyValueObservation] = []
@@ -64,6 +77,8 @@ final class Player {
 
     init() {
         player.automaticallyWaitsToMinimizeStalling = true
+        // 只有排了下一首时才自动往下走；否则放完停在原地，由 trackEnded 决定
+        player.actionAtItemEnd = .pause
         configureSession()
         observePlayer()
         setupRemoteCommands()
@@ -126,6 +141,98 @@ final class Player {
             updateNowPlaying()
         }
         if now - lastSave > 5 { saveState() }
+        prepareNextIfNeeded()
+    }
+
+    // MARK: 预载下一首
+
+    /// 放了 5 秒后先把下一首的地址取好（手动切歌时省掉取地址的等待）；
+    /// 离结尾 30 秒时建好播放项排到后面，放完无缝接上。
+    private func prepareNextIfNeeded() {
+        guard current != nil, player.currentItem != nil, !stopAfterCurrent,
+              let n = nextIndex(manual: false), n != index, queue.indices.contains(n) else { return }
+        let next = queue[n]
+        let pos = positionMs
+        if pos > 5000, prefetched?.key != next.key, prefetchTask == nil {
+            prefetchTask = Task { @MainActor [weak self] in
+                guard let self else { return }
+                defer { self.prefetchTask = nil }
+                guard let s = await self.resolver?(next), !Task.isCancelled else { return }
+                self.prefetched = (next.key, s, Date())
+            }
+        }
+        if durationMs > 0, pos > durationMs - 30_000, preloaded?.key != next.key,
+           let p = prefetched, p.key == next.key, Date().timeIntervalSince(p.at) < 600 {
+            dropPreloaded()
+            let (item, loader) = makeItem(p.stream)
+            guard player.canInsert(item, after: player.currentItem) else { loader?.cancel(); return }
+            player.insert(item, after: player.currentItem)
+            player.actionAtItemEnd = .advance
+            preloaded = (next.key, item, loader)
+        }
+    }
+
+    /// 队列或播放顺序变了：已排好的下一首和预取的地址都不一定对了
+    private func invalidateNext() {
+        dropPreloaded()
+        prefetched = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
+    }
+
+    /// 排在后面的那首作废（队列变了、换了播放顺序等）
+    private func dropPreloaded() {
+        guard let p = preloaded else { return }
+        player.remove(p.item)
+        p.loader?.cancel()
+        preloaded = nil
+        player.actionAtItemEnd = .pause
+    }
+
+    private func makeItem(_ stream: ResolvedStream) -> (AVPlayerItem, CachingLoader?) {
+        let asset: AVURLAsset
+        var loader: CachingLoader?
+        if let key = stream.cacheKey, AudioCache.enabled, key != bypassCacheKey {
+            let l = CachingLoader(remote: stream.url, headers: stream.headers, key: key)
+            asset = AVURLAsset(url: l.assetURL)
+            asset.resourceLoader.setDelegate(l, queue: l.queue)
+            l.start()
+            loader = l
+        } else {
+            asset = AVURLAsset(url: stream.url, options: stream.headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": stream.headers])
+        }
+        let item = AVPlayerItem(asset: asset)
+        item.audioTimePitchAlgorithm = .timeDomain
+        AudioTap.attach(to: item)
+        return (item, loader)
+    }
+
+    /// 读音频轨道的格式，得出实际音质标签。
+    private func detectQuality(_ item: AVPlayerItem) {
+        qualityTag = nil
+        Task { @MainActor [weak self] in
+            guard let track = try? await item.asset.loadTracks(withMediaType: .audio).first,
+                  let desc = (try? await track.load(.formatDescriptions))?.first,
+                  let asbd = CMAudioFormatDescriptionGetStreamBasicDescription(desc)?.pointee else { return }
+            let rate = (try? await track.load(.estimatedDataRate)) ?? 0
+            guard let self, self.player.currentItem === item else { return }
+            self.qualityTag = Self.qualityLabel(asbd, bitrate: rate)
+        }
+    }
+
+    nonisolated static func qualityLabel(_ a: AudioStreamBasicDescription, bitrate: Float) -> String? {
+        let id = a.mFormatID
+        if id == kAudioFormatEnhancedAC3 || id == kAudioFormatAC3 { return "杜比" }
+        if id == kAudioFormatFLAC || id == kAudioFormatAppleLossless || id == kAudioFormatLinearPCM {
+            // 无损格式的位深放在 formatFlags 里：1=16 bit, 2=20, 3=24, 4=32
+            let bits = a.mBitsPerChannel > 0 ? Int(a.mBitsPerChannel) : [0, 16, 20, 24, 32][min(4, Int(a.mFormatFlags & 0x7))]
+            return (bits >= 24 || a.mSampleRate > 48_000) ? "Hi-Res" : "无损"
+        }
+        guard bitrate > 0 else { return nil }
+        let k = Int((bitrate / 1000).rounded())
+        // 常见档位就近取整，显示得干净些
+        let snapped = [96, 128, 192, 256, 320].min { abs($0 - k) < abs($1 - k) } ?? k
+        return "\(abs(snapped - k) <= 24 ? snapped : k)k"
     }
 
     // MARK: 进度
@@ -145,7 +252,8 @@ final class Player {
     // MARK: 队列操作
 
     func play(_ songs: [Song], startAt: Int = 0) {
-        let list = songs.filter { !$0.unavailable }
+        // 无版权的歌也放进队列：打开自动换源时会去别的平台找，找不到再跳过
+        let list = Settings.shared.autoSwitchSource ? songs : songs.filter { !$0.unavailable }
         guard !list.isEmpty else { errorMessage = "没有可播放的歌曲"; return }
         let target = songs.indices.contains(startAt) ? songs[startAt] : list[0]
         queue = list
@@ -162,6 +270,7 @@ final class Player {
     }
 
     func playNext(_ song: Song) {
+        invalidateNext()
         if queue.isEmpty { play([song]); return }
         if let existing = queue.firstIndex(where: { $0.key == song.key }), existing != index {
             removeAt(existing)
@@ -174,7 +283,7 @@ final class Player {
 
     func addToQueue(_ songs: [Song]) {
         if queue.isEmpty { play(songs); return }
-        let fresh = songs.filter { s in !queue.contains { $0.key == s.key } && !s.unavailable }
+        let fresh = songs.filter { s in !queue.contains { $0.key == s.key } && (!s.unavailable || Settings.shared.autoSwitchSource) }
         queue.append(contentsOf: fresh)
         order.append(contentsOf: (queue.count - fresh.count)..<queue.count)
         saveState()
@@ -185,6 +294,7 @@ final class Player {
 
     func removeAt(_ i: Int) {
         guard queue.indices.contains(i), i != index else { return }
+        invalidateNext()
         queue.remove(at: i)
         if i < index { index -= 1 }
         order = order.filter { $0 != i }.map { $0 > i ? $0 - 1 : $0 }
@@ -193,6 +303,7 @@ final class Player {
 
     func move(from: Int, to: Int) {
         guard queue.indices.contains(from), queue.indices.contains(to), from != to else { return }
+        invalidateNext()
         let cur = current
         let s = queue.remove(at: from)
         queue.insert(s, at: to)
@@ -203,6 +314,7 @@ final class Player {
 
     func clearQueue() {
         guard let cur = current else { return }
+        invalidateNext()
         queue = [cur]
         index = 0
         order = [0]
@@ -279,12 +391,14 @@ final class Player {
     }
 
     func toggleShuffle() {
+        invalidateNext()
         shuffle.toggle()
         rebuildOrder(keeping: index)
         saveState()
     }
 
     func cycleRepeat() {
+        invalidateNext()
         repeatMode = switch repeatMode { case .off: .all; case .all: .one; case .one: .off }
         saveState()
     }
@@ -331,15 +445,48 @@ final class Player {
         onSongChange?(previous, song, listened)
         wantPlay = autoplay
         artwork = nil
+        qualityTag = nil
         updateNowPlaying()
         loadArtwork(song)
         loadTask?.cancel()
+
+        // 下一首已经排好：直接接上（自然放完时 AVQueuePlayer 已经切过去了，手动切歌就往前推一格）
+        if resumeAt == 0, let p = preloaded, p.key == song.key, p.item.status != .failed, player.items().contains(p.item) {
+            preloaded = nil
+            if player.currentItem !== p.item { player.advanceToNextItem() }
+            player.actionAtItemEnd = .pause
+            cacheLoader?.cancel()
+            cacheLoader = p.loader
+            prefetched = nil
+            observeItem(p.item)
+            detectQuality(p.item)
+            let d = p.item.duration
+            if d.isNumeric { durationMs = Int64(d.seconds * 1000) }
+            if autoplay {
+                try? AVAudioSession.sharedInstance().setActive(true)
+                player.volume = 1
+                player.rate = speed
+            } else {
+                player.pause()
+            }
+            isBuffering = p.item.status != .readyToPlay
+            saveState()
+            return
+        }
+        dropPreloaded()
+
         player.pause()
         player.replaceCurrentItem(with: nil)
         isBuffering = true
+        let early = prefetched.flatMap { $0.key == song.key && Date().timeIntervalSince($0.at) < 600 ? $0.stream : nil }
+        prefetched = nil
+        prefetchTask?.cancel()
+        prefetchTask = nil
         loadTask = Task { @MainActor [weak self] in
             guard let self else { return }
-            guard let stream = await self.resolver?(song) else {
+            let resolved: ResolvedStream?
+            if let early { resolved = early } else { resolved = await self.resolver?(song) }
+            guard let stream = resolved else {
                 if Task.isCancelled { return }
                 self.isBuffering = false
                 self.errorMessage = "《\(song.title)》无法播放，可能需要登录或会员"
@@ -349,21 +496,10 @@ final class Player {
             }
             if Task.isCancelled { return }
             self.cacheLoader?.cancel()
-            self.cacheLoader = nil
-            let asset: AVURLAsset
-            if let key = stream.cacheKey, AudioCache.enabled, key != self.bypassCacheKey {
-                let loader = CachingLoader(remote: stream.url, headers: stream.headers, key: key)
-                asset = AVURLAsset(url: loader.assetURL)
-                asset.resourceLoader.setDelegate(loader, queue: loader.queue)
-                loader.start()
-                self.cacheLoader = loader
-            } else {
-                asset = AVURLAsset(url: stream.url, options: stream.headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": stream.headers])
-            }
-            let item = AVPlayerItem(asset: asset)
-            item.audioTimePitchAlgorithm = .timeDomain
-            AudioTap.attach(to: item)
+            let (item, loader) = self.makeItem(stream)
+            self.cacheLoader = loader
             self.observeItem(item)
+            self.detectQuality(item)
             self.player.replaceCurrentItem(with: item)
             if resumeAt > 0 { self.seek(to: resumeAt) }
             if autoplay {
@@ -406,6 +542,12 @@ final class Player {
     }
 
     private func trackEnded() {
+        if stopAfterCurrent {
+            // 停在下一首的开头，下次点播放直接从下一首开始
+            stopAfterCurrent = false
+            if let n = nextIndex(manual: false), n != index { load(index: n, autoplay: false) } else { pause(); seek(to: 0) }
+            return
+        }
         if repeatMode == .one { seek(to: 0); player.rate = speed; return }
         if let n = nextIndex(manual: false) {
             load(index: n, autoplay: true)

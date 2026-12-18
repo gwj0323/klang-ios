@@ -365,6 +365,7 @@ struct SettingsView: View {
             } header: { Text("音质") } footer: { Text("取不到所选音质时会自动降一档。高音质需要对应平台的会员。") }
             Section("播放") {
                 Toggle("自动续播相似歌曲", isOn: $s.autoContinue)
+                Toggle("放不了时自动换源", isOn: $s.autoSwitchSource)
                 Toggle("播放 / 暂停淡入淡出", isOn: $s.fadePlayPause)
                 Toggle("拔出耳机时暂停", isOn: $s.pauseOnNoisy)
                 Toggle("与其他应用同时播放", isOn: $s.mixWithOthers)

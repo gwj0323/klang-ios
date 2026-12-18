@@ -25,7 +25,7 @@ struct SongMenuItems: View {
     var onRemove: (() -> Void)? = nil
 
     var body: some View {
-        if !song.unavailable {
+        if !song.unavailable || app.settings.autoSwitchSource {
             Button { app.player.playNext(song); app.showToast("将在下一首播放") } label: { Label("下一首播放", systemImage: "text.line.first.and.arrowtriangle.forward") }
             Button { app.player.addToQueue([song]); app.showToast("已加入播放队列") } label: { Label("加入播放队列", systemImage: "text.badge.plus") }
         }
@@ -112,7 +112,7 @@ struct SongRow: View {
         .padding(.trailing, 8)
         .padding(.vertical, 6)
         .contentShape(Rectangle())
-        .opacity(song.unavailable ? 0.4 : 1)
+        .opacity(song.unavailable && !app.settings.autoSwitchSource ? 0.4 : 1)
         .onTapGesture(perform: onTap)
         .contextMenu { SongMenuItems(song: song, onRemove: onRemove) }
     }

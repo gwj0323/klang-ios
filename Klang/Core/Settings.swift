@@ -40,6 +40,8 @@ final class Settings {
     var downloadWifiOnly: Bool { didSet { d.set(downloadWifiOnly, forKey: "download_wifi_only") } }
     /// 下载音质跟随播放音质；关闭后统一用无损
     var downloadQualityLossless: Bool { didSet { d.set(downloadQualityLossless, forKey: "download_lossless") } }
+    /// 放不了或只有试听时，自动去其他平台找同一首
+    var autoSwitchSource: Bool { didSet { d.set(autoSwitchSource, forKey: "auto_switch_source") } }
     /// 实验性：强制 120Hz
     var forceHighRefresh: Bool { didSet { d.set(forceHighRefresh, forKey: "force_high_refresh") } }
 
@@ -71,6 +73,7 @@ final class Settings {
         downloadWifiOnly = b("download_wifi_only", false)
         downloadQualityLossless = b("download_lossless", false)
         forceHighRefresh = b("force_high_refresh", false)
+        autoSwitchSource = b("auto_switch_source", true)
     }
 
     func quality(for source: SongSource) -> String {
