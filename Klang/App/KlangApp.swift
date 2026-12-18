@@ -58,7 +58,7 @@ struct RootView: View {
                     app.play(songs, 0)
                     app.nowPlayingOpen = true
                 }
-            case "nowplaying", "lyrics", "more":
+            case "nowplaying", "lyrics":
                 try? await Task.sleep(nanoseconds: 6_000_000_000)
                 if let songs = app.home.newSongs.value, !songs.isEmpty {
                     app.play(songs, 0)

@@ -135,26 +135,26 @@ struct MeView: View {
                         app.tab = .library
                     }
                     divider
-                    row("本地音乐", "music.note.house.fill", Color(red: 0.19, green: 0.64, blue: 0.42), value: count(app.localSongs.count, "首")) {
+                    row("本地音乐", "music.note.house", Color(red: 0.19, green: 0.64, blue: 0.42), value: count(app.localSongs.count, "首")) {
                         app.settings.libraryDefaultView = LibraryTab.songs.rawValue
                         app.tab = .library
                     }
                     divider
-                    row("本地收藏", "heart.fill", Color(red: 0.97, green: 0.42, blue: 0.08), value: count(favCount, "首")) {
+                    row("本地收藏", "heart", Color(red: 0.97, green: 0.42, blue: 0.08), value: count(favCount, "首")) {
                         app.push(.localPlaylist(LocalPlaylist.favoritesId))
                     }
                     divider
-                    row("下载管理", "arrow.down", Color(red: 0.07, green: 0.65, blue: 0.58), value: count(app.downloads.items.count, "首")) {
+                    row("下载管理", "arrow.down.circle", Color(red: 0.07, green: 0.65, blue: 0.58), value: count(app.downloads.items.count, "首")) {
                         app.push(.downloads)
                     }
                 }
                 group("聆听") {
                     row("音效与均衡器", "slider.vertical.3", Color(red: 0, green: 0.56, blue: 1), value: app.dsp.settings.enabled ? "已开启" : nil) { app.push(.effects) }
                     divider
-                    row("听歌统计", "chart.bar.fill", Color(red: 0.56, green: 0.31, blue: 0.78), value: nil) { app.push(.stats) }
+                    row("听歌统计", "chart.bar", Color(red: 0.56, green: 0.31, blue: 0.78), value: nil) { app.push(.stats) }
                 }
                 group("其他") {
-                    row("设置", "gearshape.fill", Color(red: 0.23, green: 0.25, blue: 0.29), value: nil) { app.push(.settings) }
+                    row("设置", "gearshape", Color(red: 0.23, green: 0.25, blue: 0.29), value: nil) { app.push(.settings) }
                 }
                 Color.clear.frame(height: 24)
             }
@@ -172,7 +172,7 @@ struct MeView: View {
     private func count(_ n: Int, _ unit: String) -> String? { n > 0 ? "\(n) \(unit)" : nil }
 
     private var divider: some View {
-        Rectangle().fill(Color(.separator)).frame(height: 0.5).padding(.leading, 58)
+        Rectangle().fill(Color(.separator)).frame(height: 0.5).padding(.leading, 56)
     }
 
     /// 一组圆角卡片：组名在上，卡片里是若干行。
@@ -249,8 +249,9 @@ struct MeView: View {
     private func row(_ title: String, _ icon: String, _ color: Color, value: String?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 14) {
-                Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
-                    .frame(width: 30, height: 30).background(color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                // 和“音乐”App 资料库一样：不加色块，只用强调色的线条图标
+                Image(systemName: icon).font(.system(size: 19)).foregroundStyle(Color.accentColor)
+                    .frame(width: 28)
                 Text(title).font(.body)
                 Spacer()
                 if let value { Text(value).font(.subheadline).foregroundStyle(.secondary) }

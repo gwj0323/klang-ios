@@ -13,7 +13,6 @@ struct NowPlayingView: View {
     @State private var playlistSheet = false
     @State private var effectsSheet = false
     @State private var shareSheet = false
-    @State private var moreSheet = false
     @State private var qualitySong: Song?
     @State private var dragY: CGFloat = 0
     /// 打开动画结束前只画轻的东西（静止背景、不建歌词页），动画不掉帧
@@ -61,28 +60,12 @@ struct NowPlayingView: View {
         .task {
             try? await Task.sleep(nanoseconds: 500_000_000)
             settled = true
-            if UserDefaults.standard.string(forKey: "debugScreen") == "more" {
-                try? await Task.sleep(nanoseconds: 1_500_000_000)
-                moreSheet = true
-            }
         }
         .task(id: song?.key) {
             guard app.settings.coverTheme, let song else { palette = .default; return }
             if let c = PaletteCache.get(song.coverUrl) { palette = c; return }
             guard let pal = await PaletteCache.load(song.coverUrl) else { palette = .default; return }
             palette = pal
-        }
-        .sheet(isPresented: $moreSheet) {
-            if let s = song {
-                PlayerMoreSheet(
-                    song: s,
-                    onAddToPlaylist: { playlistSheet = true },
-                    onOffset: { offsetSheet = true },
-                    onEffects: { effectsSheet = true },
-                    onShareLyric: { shareSheet = true },
-                    onAnalyze: { qualitySong = s }
-                )
-            }
         }
         .sheet(item: $qualitySong) { s in
             NavigationStack { QualityView(song: s) }
@@ -129,10 +112,107 @@ struct NowPlayingView: View {
         }
     }
 
+    /// 系统原生菜单，排法参照“音乐”App 播放页的“更多”：
+    /// 顶上一排三个快捷按钮，下面按用途分组，音质 / 定时 / 倍速 / 歌词收进子菜单并显示当前值。
     private func moreMenu(_ song: Song?) -> some View {
-        Button { if song != nil { moreSheet = true } } label: {
+        Menu {
+            if let song {
+                let downloaded = app.downloads.keys.contains(song.key)
+                ControlGroup {
+                    Button { playlistSheet = true } label: { Label("加入歌单", systemImage: "plus") }
+                    if song.isLocal {
+                        Button { qualitySong = song } label: { Label("音质分析", systemImage: "waveform") }
+                    } else {
+                        Button { if !downloaded { app.download([song]) } } label: {
+                            Label(downloaded ? "已下载" : "下载", systemImage: downloaded ? "checkmark.circle" : "arrow.down.circle")
+                        }
+                        .disabled(downloaded)
+                    }
+                    Button { shareSheet = true } label: { Label("歌词卡片", systemImage: "square.and.arrow.up") }
+                        .disabled(!lyricsReady)
+                }
+                .controlGroupStyle(.compactMenu)
+
+                Section {
+                    if !song.isLocal {
+                        Picker(selection: qualityBinding(song)) {
+                            ForEach(qualities(song).reversed(), id: \.key) { Text($0.label).tag($0.key) }
+                        } label: {
+                            Label("音质", systemImage: "music.note")
+                        }
+                        .pickerStyle(.menu)
+                    }
+                    Picker(selection: Binding(get: { app.player.speed }, set: { app.player.setSpeed($0) })) {
+                        ForEach([Float(0.5), 0.75, 1, 1.25, 1.5, 2], id: \.self) { Text(String(format: "%g×", $0)).tag($0) }
+                    } label: {
+                        Label("播放速度", systemImage: "gauge.with.dots.needle.33percent")
+                    }
+                    .pickerStyle(.menu)
+                    Menu {
+                        ForEach([15, 30, 45, 60, 90], id: \.self) { m in
+                            Button("\(m) 分钟") { app.setSleepTimer(minutes: m) }
+                        }
+                        if app.sleepAt != nil {
+                            Divider()
+                            Button("关闭定时", role: .destructive) { app.setSleepTimer(minutes: 0) }
+                        }
+                    } label: {
+                        Label("睡眠定时", systemImage: "moon.zzz")
+                        if let at = app.sleepAt { Text("\(max(1, Int(at.timeIntervalSinceNow / 60) + 1)) 分钟后") }
+                    }
+                }
+
+                Section {
+                    Menu {
+                        Toggle(isOn: Binding(get: { app.settings.showTranslation }, set: { app.settings.showTranslation = $0 })) {
+                            Label("显示翻译", systemImage: "character.book.closed")
+                        }
+                        Toggle(isOn: Binding(get: { app.settings.showRoma }, set: { app.settings.showRoma = $0 })) {
+                            Label("显示罗马音", systemImage: "textformat")
+                        }
+                        Divider()
+                        Button { offsetSheet = true } label: { Label("时间校准", systemImage: "clock.arrow.2.circlepath") }
+                        Button { app.reloadLyrics() } label: { Label("重新查找", systemImage: "arrow.clockwise") }
+                    } label: {
+                        Label("歌词", systemImage: "quote.bubble")
+                    }
+                    Button { effectsSheet = true } label: {
+                        Label("音效与均衡器", systemImage: "slider.vertical.3")
+                        if app.dsp.settings.enabled { Text("已开启") }
+                    }
+                    if !song.isLocal, downloaded {
+                        Button { qualitySong = song } label: { Label("音质分析", systemImage: "waveform") }
+                    }
+                }
+            }
+        } label: {
             Image(systemName: "ellipsis").font(.title3).frame(width: 44, height: 44)
         }
+    }
+
+    private var lyricsReady: Bool {
+        if case .ready = app.lyrics { return true }
+        return false
+    }
+
+    private func qualities(_ song: Song) -> [(key: String, label: String)] {
+        switch song.source {
+        case .qq: return app.qq.qualities.map { ($0.key, $0.label) }
+        case .bili: return app.bili.qualities.map { ($0.key, $0.label) }
+        default: return app.netease.qualities.map { ($0.key, $0.label) }
+        }
+    }
+
+    /// 换音质：改设置，没下载过的歌从当前位置用新音质重新加载
+    private func qualityBinding(_ song: Song) -> Binding<String> {
+        Binding(get: { app.settings.quality(for: song.source) }, set: { q in
+            switch song.source {
+            case .qq: app.settings.qqQuality = q
+            case .bili: app.settings.biliQuality = q
+            default: app.settings.neteaseQuality = q
+            }
+            if app.downloads.fileFor(song.key) == nil { app.player.reloadCurrent() }
+        })
     }
 
     private func coverPage(_ song: Song?) -> some View {
