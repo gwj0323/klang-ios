@@ -215,9 +215,12 @@ struct NowPlayingView: View {
             CrossfadeCover(url: song?.coverUrl)
                 .aspectRatio(1, contentMode: .fit)
                 .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
+                // 封面上不要任何隐式动画（换歌时别处的动画事务不会带到这里）
+                .transaction { $0.animation = nil }
                 .onTapGesture { withAnimation { page = 1 } }
             CoverLyricLine()
-                .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 56)
             Spacer(minLength: 8)
         }
         .padding(.horizontal, 24)
@@ -260,6 +263,7 @@ struct NowPlayingView: View {
                 }
             }
         }
+        .frame(height: 60)
         .padding(.leading, 24)
         .padding(.trailing, 12)
     }
@@ -493,12 +497,12 @@ struct SeekBar: View {
                         .padding(.vertical, 2)
                         .background(.white.opacity(0.14), in: Capsule())
                         .foregroundStyle(.white.opacity(0.85))
-                        .transition(.opacity)
                     }
                     Spacer()
                     Text(formatDuration(p.durationMs))
                 }
-                .animation(.easeOut(duration: 0.25), value: p.qualityTag)
+                // 固定高度：音质标签出现 / 消失时整页布局不能动，否则封面会跟着缩放
+                .frame(height: 20)
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.white.opacity(0.7))
             }
