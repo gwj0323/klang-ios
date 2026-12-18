@@ -69,13 +69,10 @@ struct RootView: View {
         }
     }
 
-    @ViewBuilder
+    /// 从底部滑上来（和“音乐”App 一样）。
+    /// 不用放大转场：它是把迷你条上的小封面快照和整页交叉淡入，两张封面重叠的那一下看起来像闪了一下。
     private var nowPlaying: some View {
-        if #available(iOS 18.0, *) {
-            NowPlayingView().navigationTransition(.zoom(sourceID: "cover", in: coverNS))
-        } else {
-            NowPlayingView()
-        }
+        NowPlayingView()
     }
 
     @ViewBuilder

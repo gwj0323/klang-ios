@@ -330,7 +330,6 @@ struct NowPlayingView: View {
 extension Song: Identifiable {}
 
 /// 下滑关闭播放页：跟手下移，同时缩小并加圆角，松手按距离和速度决定关不关。
-/// 不用系统放大转场自带的关闭手势：它把从左往右的横滑也当成关闭，歌词页就划不回封面了。
 private struct LegacyDragDismiss: ViewModifier {
     @Binding var dragY: CGFloat
     var onDismiss: () -> Void
