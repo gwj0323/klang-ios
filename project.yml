@@ -26,6 +26,7 @@ targets:
         UIApplicationSupportsIndirectInputEvents: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         ITSAppUsesNonExemptEncryption: false
+        NSPhotoLibraryAddUsageDescription: 把登录二维码或歌词卡片保存到相册
         # 网易云部分封面和音频地址只有 http，只对网易云自己的域名放行
         NSAppTransportSecurity:
           NSExceptionDomains:

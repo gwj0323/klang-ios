@@ -1,0 +1,489 @@
+import AVFoundation
+import MediaPlayer
+import Observation
+import UIKit
+
+enum RepeatMode: String, Codable { case off, all, one }
+
+/// 一个可播放的地址：远程地址需要的请求头一起带上。
+struct ResolvedStream {
+    var url: URL
+    var headers: [String: String] = [:]
+}
+
+/// 播放器：AVPlayer + 自己管理的播放队列。负责后台播放、锁屏 / 控制中心、耳机线控、
+/// 打断恢复、拔耳机暂停、队列和进度的保存与恢复。对应安卓版 PlaybackService。
+@MainActor
+@Observable
+final class Player {
+    private(set) var queue: [Song] = []
+    /// 当前歌曲在 queue 里的下标
+    private(set) var index: Int = -1
+    private(set) var isPlaying = false
+    private(set) var isBuffering = false
+    private(set) var durationMs: Int64 = 0
+    private(set) var shuffle = false
+    private(set) var repeatMode: RepeatMode = .off
+    private(set) var speed: Float = 1
+    /// 最近一次播放失败的说明（界面弹提示用，读完清空）
+    var errorMessage: String?
+    /// 私人 FM 模式：队列快播完时由外部补歌
+    var fmActive = false
+
+    var current: Song? { queue.indices.contains(index) ? queue[index] : nil }
+    var hasNext: Bool { nextIndex(manual: true) != nil }
+
+    /// 由 AppModel 注入：把云端歌曲解析成真实地址
+    @ObservationIgnored var resolver: ((Song) async -> ResolvedStream?)?
+    /// 换歌时通知（加载歌词、记录收听）
+    @ObservationIgnored var onSongChange: ((Song?, Song?, Int64) -> Void)?
+    /// 队列播到最后一首时回调（自动续播、私人 FM 补歌）
+    @ObservationIgnored var onNearEnd: ((Song) -> Void)?
+    @ObservationIgnored var artworkProvider: ((Song) async -> UIImage?)?
+
+    @ObservationIgnored private let player = AVPlayer()
+    /// 随机播放顺序：order[i] 是 queue 下标
+    @ObservationIgnored private var order: [Int] = []
+    @ObservationIgnored private var observers: [NSKeyValueObservation] = []
+    @ObservationIgnored private var timeObserver: Any?
+    @ObservationIgnored private var endObserver: NSObjectProtocol?
+    @ObservationIgnored private var loadTask: Task<Void, Never>?
+    @ObservationIgnored private var listenedMs: Int64 = 0
+    @ObservationIgnored private var lastTick: CFTimeInterval = 0
+    @ObservationIgnored private var artwork: MPMediaItemArtwork?
+    @ObservationIgnored private var wantPlay = false
+    @ObservationIgnored private var fadeTask: Task<Void, Never>?
+    @ObservationIgnored private let stateFile = AppDirs.support.appendingPathComponent("queue.json")
+    @ObservationIgnored private var lastSave: CFTimeInterval = 0
+
+    init() {
+        player.automaticallyWaitsToMinimizeStalling = true
+        configureSession()
+        observePlayer()
+        setupRemoteCommands()
+        restoreState()
+    }
+
+    // MARK: 音频会话
+
+    func configureSession() {
+        let s = AVAudioSession.sharedInstance()
+        let mix = Settings.shared.mixWithOthers
+        try? s.setCategory(.playback, mode: .default, options: mix ? [.mixWithOthers] : [])
+        NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: s, queue: .main) { [weak self] n in
+            MainActor.assumeIsolated { self?.handleInterruption(n) }
+        }
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: s, queue: .main) { [weak self] n in
+            MainActor.assumeIsolated { self?.handleRouteChange(n) }
+        }
+    }
+
+    private func handleInterruption(_ n: Notification) {
+        guard let raw = n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        if type == .ended {
+            let opts = (n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init) ?? []
+            if opts.contains(.shouldResume) && wantPlay { player.play() }
+        }
+    }
+
+    /// 拔出耳机 / 蓝牙断开时暂停，避免外放。
+    private func handleRouteChange(_ n: Notification) {
+        guard let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+        if reason == .oldDeviceUnavailable && Settings.shared.pauseOnNoisy { pause() }
+    }
+
+    private func observePlayer() {
+        observers.append(player.observe(\.timeControlStatus, options: [.new]) { [weak self] p, _ in
+            let status = p.timeControlStatus
+            Task { @MainActor in
+                guard let self else { return }
+                self.isPlaying = status == .playing || (status == .waitingToPlayAtSpecifiedRate && self.wantPlay)
+                self.isBuffering = status == .waitingToPlayAtSpecifiedRate
+                self.updateNowPlayingTime()
+            }
+        })
+        timeObserver = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.tick() }
+        }
+    }
+
+    private func tick() {
+        let now = CACurrentMediaTime()
+        if player.timeControlStatus == .playing && lastTick > 0 {
+            listenedMs += Int64(min(now - lastTick, 2) * 1000)
+        }
+        lastTick = now
+        if durationMs <= 0, let d = player.currentItem?.duration, d.isNumeric {
+            durationMs = Int64(d.seconds * 1000)
+            updateNowPlaying()
+        }
+        if now - lastSave > 5 { saveState() }
+    }
+
+    // MARK: 进度
+
+    /// 当前播放位置（毫秒）。直接问播放器，逐字歌词每帧调用。
+    var positionMs: Int64 {
+        let t = player.currentTime()
+        return t.isNumeric ? Int64(t.seconds * 1000) : 0
+    }
+
+    func seek(to ms: Int64) {
+        player.seek(to: CMTime(value: max(0, ms), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in self?.updateNowPlayingTime() }
+        }
+    }
+
+    // MARK: 队列操作
+
+    func play(_ songs: [Song], startAt: Int = 0) {
+        let list = songs.filter { !$0.unavailable }
+        guard !list.isEmpty else { errorMessage = "没有可播放的歌曲"; return }
+        let target = songs.indices.contains(startAt) ? songs[startAt] : list[0]
+        queue = list
+        let i = list.firstIndex(where: { $0.key == target.key }) ?? 0
+        fmActive = false
+        rebuildOrder(keeping: i)
+        load(index: i, autoplay: true)
+    }
+
+    func shuffleAll(_ songs: [Song]) {
+        guard !songs.isEmpty else { return }
+        shuffle = true
+        play(songs, startAt: Int.random(in: 0..<songs.count))
+    }
+
+    func playNext(_ song: Song) {
+        if queue.isEmpty { play([song]); return }
+        if let existing = queue.firstIndex(where: { $0.key == song.key }), existing != index {
+            removeAt(existing)
+        }
+        guard queue.firstIndex(where: { $0.key == song.key }) == nil else { return }
+        queue.insert(song, at: index + 1)
+        rebuildOrder(keeping: index, insertedNextTo: index + 1)
+        saveState()
+    }
+
+    func addToQueue(_ songs: [Song]) {
+        if queue.isEmpty { play(songs); return }
+        let fresh = songs.filter { s in !queue.contains { $0.key == s.key } && !s.unavailable }
+        queue.append(contentsOf: fresh)
+        order.append(contentsOf: (queue.count - fresh.count)..<queue.count)
+        saveState()
+    }
+
+    /// 在当前歌后面追加（自动续播、私人 FM 用），不打断播放。
+    func append(_ songs: [Song]) { addToQueue(songs) }
+
+    func removeAt(_ i: Int) {
+        guard queue.indices.contains(i), i != index else { return }
+        queue.remove(at: i)
+        if i < index { index -= 1 }
+        order = order.filter { $0 != i }.map { $0 > i ? $0 - 1 : $0 }
+        saveState()
+    }
+
+    func move(from: Int, to: Int) {
+        guard queue.indices.contains(from), queue.indices.contains(to), from != to else { return }
+        let cur = current
+        let s = queue.remove(at: from)
+        queue.insert(s, at: to)
+        if let cur, let ni = queue.firstIndex(where: { $0.key == cur.key }) { index = ni }
+        rebuildOrder(keeping: index)
+        saveState()
+    }
+
+    func clearQueue() {
+        guard let cur = current else { return }
+        queue = [cur]
+        index = 0
+        order = [0]
+        saveState()
+    }
+
+    func jump(to i: Int) {
+        guard queue.indices.contains(i) else { return }
+        load(index: i, autoplay: true)
+    }
+
+    // MARK: 播放控制
+
+    func togglePlay() { isPlaying ? pause() : resume() }
+
+    func resume() {
+        guard current != nil else { return }
+        wantPlay = true
+        if player.currentItem == nil {
+            // 重启后恢复的队列：从上次的位置接着放
+            let at = pendingResume
+            pendingResume = 0
+            load(index: index, autoplay: true, resumeAt: at)
+            return
+        }
+        try? AVAudioSession.sharedInstance().setActive(true)
+        if Settings.shared.fadePlayPause {
+            player.volume = 0
+            player.rate = speed
+            fade(to: 1)
+        } else {
+            player.volume = 1
+            player.rate = speed
+        }
+        updateNowPlayingTime()
+    }
+
+    func pause() {
+        wantPlay = false
+        if Settings.shared.fadePlayPause && isPlaying {
+            fade(to: 0) { [weak self] in self?.player.pause() }
+        } else {
+            player.pause()
+        }
+        saveState()
+    }
+
+    private func fade(to target: Float, then done: (() -> Void)? = nil) {
+        fadeTask?.cancel()
+        let start = player.volume
+        fadeTask = Task { @MainActor [weak self] in
+            let steps = 10
+            for i in 1...steps {
+                try? await Task.sleep(nanoseconds: 18_000_000)
+                if Task.isCancelled { return }
+                self?.player.volume = start + (target - start) * Float(i) / Float(steps)
+            }
+            done?()
+            if target == 0 { self?.player.volume = 1 }
+        }
+    }
+
+    func next() {
+        guard let n = nextIndex(manual: true) else { return }
+        load(index: n, autoplay: true)
+    }
+
+    /// 播放超过 3 秒时“上一首”回到本曲开头（同 iOS 音乐）。
+    func previous() {
+        if positionMs > 3000 || queue.count <= 1 { seek(to: 0); return }
+        let pos = order.firstIndex(of: index) ?? 0
+        let p = pos > 0 ? order[pos - 1] : (repeatMode == .all ? order.last ?? index : index)
+        load(index: p, autoplay: true)
+    }
+
+    func toggleShuffle() {
+        shuffle.toggle()
+        rebuildOrder(keeping: index)
+        saveState()
+    }
+
+    func cycleRepeat() {
+        repeatMode = switch repeatMode { case .off: .all; case .all: .one; case .one: .off }
+        saveState()
+    }
+
+    func setSpeed(_ s: Float) {
+        speed = s
+        player.currentItem?.audioTimePitchAlgorithm = .timeDomain
+        if isPlaying { player.rate = s }
+        updateNowPlayingTime()
+    }
+
+    private func nextIndex(manual: Bool) -> Int? {
+        guard !queue.isEmpty, let pos = order.firstIndex(of: index) else { return nil }
+        if !manual && repeatMode == .one { return index }
+        if pos + 1 < order.count { return order[pos + 1] }
+        return repeatMode == .all || (manual && repeatMode == .one) ? order.first : nil
+    }
+
+    private func rebuildOrder(keeping cur: Int, insertedNextTo: Int? = nil) {
+        let all = Array(queue.indices)
+        if shuffle {
+            var rest = all.filter { $0 != cur }.shuffled()
+            if let ins = insertedNextTo, let k = rest.firstIndex(of: ins) {
+                rest.remove(at: k)
+                rest.insert(ins, at: 0)
+            }
+            order = queue.indices.contains(cur) ? [cur] + rest : rest
+        } else {
+            order = all
+        }
+    }
+
+    // MARK: 加载
+
+    private func load(index i: Int, autoplay: Bool, resumeAt: Int64 = 0) {
+        guard queue.indices.contains(i) else { return }
+        let previous = current
+        let listened = listenedMs
+        listenedMs = 0
+        lastTick = 0
+        index = i
+        durationMs = queue[i].durationMs
+        let song = queue[i]
+        onSongChange?(previous, song, listened)
+        wantPlay = autoplay
+        artwork = nil
+        updateNowPlaying()
+        loadArtwork(song)
+        loadTask?.cancel()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        isBuffering = true
+        loadTask = Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard let stream = await self.resolver?(song) else {
+                if Task.isCancelled { return }
+                self.isBuffering = false
+                self.errorMessage = "《\(song.title)》无法播放，可能需要登录或会员"
+                // 放不了就跳下一首（避免整个队列卡住）
+                if autoplay, let n = self.nextIndex(manual: false), n != i { self.load(index: n, autoplay: true) }
+                return
+            }
+            if Task.isCancelled { return }
+            let asset = AVURLAsset(url: stream.url, options: stream.headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": stream.headers])
+            let item = AVPlayerItem(asset: asset)
+            item.audioTimePitchAlgorithm = .timeDomain
+            self.observeItem(item)
+            self.player.replaceCurrentItem(with: item)
+            if resumeAt > 0 { self.seek(to: resumeAt) }
+            if autoplay {
+                try? AVAudioSession.sharedInstance().setActive(true)
+                self.player.volume = 1
+                self.player.rate = self.speed
+            }
+            self.saveState()
+        }
+    }
+
+    private func observeItem(_ item: AVPlayerItem) {
+        if let endObserver { NotificationCenter.default.removeObserver(endObserver) }
+        endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.trackEnded() }
+        }
+        observers.append(item.observe(\.status, options: [.new]) { [weak self] it, _ in
+            let status = it.status
+            let err = it.error?.localizedDescription
+            let dur = it.duration
+            Task { @MainActor in
+                guard let self, self.player.currentItem === it else { return }
+                if status == .failed {
+                    self.isBuffering = false
+                    self.errorMessage = "播放失败：\(err ?? "未知错误")"
+                } else if status == .readyToPlay, dur.isNumeric {
+                    self.durationMs = Int64(dur.seconds * 1000)
+                    self.updateNowPlaying()
+                }
+            }
+        })
+    }
+
+    private func trackEnded() {
+        if repeatMode == .one { seek(to: 0); player.rate = speed; return }
+        if let n = nextIndex(manual: false) {
+            load(index: n, autoplay: true)
+        } else {
+            wantPlay = false
+            player.pause()
+            seek(to: 0)
+        }
+        // 快到队尾：让外部补歌（自动续播 / 私人 FM）
+        if let cur = current, (order.firstIndex(of: index) ?? 0) >= order.count - 2 { onNearEnd?(cur) }
+    }
+
+    /// 地址过期等情况：重新解析当前歌并接着播。
+    func reloadCurrent() {
+        guard index >= 0 else { return }
+        load(index: index, autoplay: isPlaying, resumeAt: positionMs)
+    }
+
+    // MARK: 锁屏 / 控制中心
+
+    private func setupRemoteCommands() {
+        let c = MPRemoteCommandCenter.shared()
+        c.playCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.resume() }; return .success }
+        c.pauseCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.pause() }; return .success }
+        c.togglePlayPauseCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.togglePlay() }; return .success }
+        c.nextTrackCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.next() }; return .success }
+        c.previousTrackCommand.addTarget { [weak self] _ in MainActor.assumeIsolated { self?.previous() }; return .success }
+        c.changePlaybackPositionCommand.addTarget { [weak self] e in
+            guard let e = e as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+            MainActor.assumeIsolated { self?.seek(to: Int64(e.positionTime * 1000)) }
+            return .success
+        }
+    }
+
+    func updateNowPlaying() {
+        guard let s = current else {
+            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            return
+        }
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: s.title,
+            MPMediaItemPropertyArtist: s.artist,
+            MPMediaItemPropertyAlbumTitle: s.album,
+            MPMediaItemPropertyPlaybackDuration: Double(durationMs) / 1000,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: Double(positionMs) / 1000,
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? Double(speed) : 0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: 1.0,
+        ]
+        if let artwork { info[MPMediaItemPropertyArtwork] = artwork }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func updateNowPlayingTime() {
+        guard var info = MPNowPlayingInfoCenter.default().nowPlayingInfo else { updateNowPlaying(); return }
+        info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = Double(positionMs) / 1000
+        info[MPNowPlayingInfoPropertyPlaybackRate] = isPlaying ? Double(speed) : 0
+        info[MPMediaItemPropertyPlaybackDuration] = Double(durationMs) / 1000
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+
+    private func loadArtwork(_ song: Song) {
+        Task { @MainActor [weak self] in
+            guard let self, let img = await self.artworkProvider?(song), self.current?.key == song.key else { return }
+            self.artwork = MPMediaItemArtwork(boundsSize: img.size) { _ in img }
+            self.updateNowPlaying()
+        }
+    }
+
+    // MARK: 保存 / 恢复
+
+    private struct SavedState: Codable {
+        var queue: [Song]
+        var index: Int
+        var positionMs: Int64
+        var shuffle: Bool
+        var repeatMode: RepeatMode
+    }
+
+    func saveState() {
+        lastSave = CACurrentMediaTime()
+        let pos = player.currentItem == nil ? pendingResume : positionMs
+        let st = SavedState(queue: queue, index: index, positionMs: pos, shuffle: shuffle, repeatMode: repeatMode)
+        let url = stateFile
+        Task.detached(priority: .utility) {
+            if let d = try? JSONEncoder().encode(st) { try? d.write(to: url, options: .atomic) }
+        }
+    }
+
+    /// 重启后恢复上次的队列和进度（暂停状态，点播放才去取地址）。
+    private func restoreState() {
+        guard let d = try? Data(contentsOf: stateFile), let st = try? JSONDecoder().decode(SavedState.self, from: d),
+              st.queue.indices.contains(st.index) else { return }
+        queue = st.queue
+        index = st.index
+        shuffle = st.shuffle
+        repeatMode = st.repeatMode
+        durationMs = queue[index].durationMs
+        rebuildOrder(keeping: index)
+        pendingResume = st.positionMs
+        updateNowPlaying()
+    }
+
+    @ObservationIgnored private var pendingResume: Int64 = 0
+
+    /// 上次保存的进度（还没真正加载时界面显示用）。
+    var restoredPositionMs: Int64 { pendingResume }
+}

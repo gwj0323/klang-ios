@@ -1,0 +1,186 @@
+import SwiftUI
+
+private let lyricFont = Font.system(size: 26, weight: .bold)
+
+/// 平滑后的当前句下标：句子只往前走；只有进度明显倒退（拖动、上一首）时才回到前面的句子，
+/// 避免卡在换句边界时两句之间来回跳。
+final class StableLineIndex {
+    private var idx = -1
+    private var maxPos = Int64.min
+
+    func update(_ raw: Int, _ pos: Int64) -> Int {
+        if raw >= idx || pos < maxPos - 1000 {
+            idx = raw
+            if pos < maxPos - 1000 { maxPos = pos }
+        }
+        if pos > maxPos { maxPos = pos }
+        return idx
+    }
+}
+
+/// 歌词页：当前句居中偏上、自动滚动；手动滑动后 3 秒内不跟随；点一句跳过去，长按对齐。
+struct LyricsPane: View {
+    @Environment(AppModel.self) private var app
+
+    var body: some View {
+        switch app.lyrics {
+        case .ready(let lines):
+            SyncedLyrics(lines: lines)
+        case .loading:
+            Text("正在查找歌词…").font(.headline).foregroundStyle(.white.opacity(0.7)).frame(maxWidth: .infinity, maxHeight: .infinity)
+        default:
+            Text("暂无歌词").font(.headline).foregroundStyle(.white.opacity(0.7)).frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+private struct SyncedLyrics: View {
+    @Environment(AppModel.self) private var app
+    var lines: [LyricLine]
+    @State private var stable = StableLineIndex()
+    @State private var userScrollAt = Date.distantPast
+    @State private var active = -1
+
+    var body: some View {
+        GeometryReader { geo in
+            ScrollViewReader { proxy in
+                ScrollView(showsIndicators: false) {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        Color.clear.frame(height: geo.size.height * 0.3)
+                        ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
+                            LyricRow(line: line, index: i, active: active)
+                                .id(i)
+                                .onTapGesture { app.player.seek(to: max(0, line.timeMs - app.lyricOffset)) }
+                                .onLongPressGesture { app.alignLyricLine(line) }
+                        }
+                        Color.clear.frame(height: geo.size.height * 0.7)
+                    }
+                }
+                .simultaneousGesture(DragGesture().onChanged { _ in userScrollAt = Date() })
+                .mask(
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0),
+                        .init(color: .black, location: 0.06),
+                        .init(color: .black, location: 0.9),
+                        .init(color: .clear, location: 1),
+                    ], startPoint: .top, endPoint: .bottom)
+                )
+                .onChange(of: active) { _, a in
+                    guard a >= 0 else { return }
+                    let since = Date().timeIntervalSince(userScrollAt)
+                    Task { @MainActor in
+                        if since < 3 {
+                            try? await Task.sleep(nanoseconds: UInt64((3 - since) * 1_000_000_000))
+                            if active != a { return }
+                        }
+                        withAnimation(.spring(response: 0.55, dampingFraction: 0.9)) {
+                            proxy.scrollTo(a, anchor: UnitPoint(x: 0, y: 0.3))
+                        }
+                    }
+                }
+                .onAppear { if active >= 0 { proxy.scrollTo(active, anchor: UnitPoint(x: 0, y: 0.3)) } }
+            }
+        }
+        // 每帧刷新播放位置：只有当前句会用到逐帧进度（逐字点亮），其它行只看下标
+        .background(
+            TimelineView(.animation) { ctx in
+                Color.clear.onChange(of: ctx.date) { _, _ in
+                    let pos = app.player.positionMs + app.lyricOffset
+                    let a = stable.update(LrcParser.activeIndex(lines, pos), pos)
+                    if a != active { active = a }
+                }
+            }
+        )
+    }
+}
+
+private struct LyricRow: View {
+    @Environment(AppModel.self) private var app
+    var line: LyricLine
+    var index: Int
+    var active: Int
+
+    var body: some View {
+        let isActive = index == active
+        let distance = active < 0 ? 3 : abs(index - active)
+        VStack(alignment: .leading, spacing: 4) {
+            if let words = line.words, !words.isEmpty, isActive {
+                TimelineView(.animation) { _ in
+                    KaraokeLine(words: words, positionMs: app.player.positionMs + app.lyricOffset)
+                }
+            } else {
+                Text(line.text).font(lyricFont).foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if app.settings.showTranslation, let t = line.translation {
+                Text(t).font(.body).foregroundStyle(.white.opacity(0.85))
+            }
+            if app.settings.showRoma, let r = line.roma {
+                Text(r).font(.subheadline).foregroundStyle(.white.opacity(0.7))
+            }
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .scaleEffect(isActive ? 1 : 0.94, anchor: .leading)
+        .opacity(isActive ? 1 : distance == 1 ? 0.5 : 0.32)
+        .blur(radius: isActive ? 0 : CGFloat(min(distance, 4)) * 0.4)
+        .animation(.spring(response: 0.4, dampingFraction: 0.85), value: isActive)
+        .contentShape(Rectangle())
+    }
+}
+
+/// 逐字歌词的一行：每个字先画暗色底，再按演唱进度从左到右点亮（交界处柔和渐变）；
+/// 唱到的字轻轻上浮；拖长音的字演唱时带一点辉光。
+struct KaraokeLine: View {
+    var words: [LyricWord]
+    var positionMs: Int64
+
+    var body: some View {
+        FlowLayout(spacing: 0, lineSpacing: 2) {
+            ForEach(Array(words.enumerated()), id: \.offset) { _, w in
+                WordView(word: w, positionMs: positionMs)
+            }
+        }
+    }
+}
+
+private struct WordView: View {
+    var word: LyricWord
+    var positionMs: Int64
+
+    var body: some View {
+        let dur = max(1, word.endMs - word.startMs)
+        let prog = min(1, max(0, Double(positionMs - word.startMs) / Double(dur)))
+        let lift = -2.5 * easeOutCubic(prog / 0.6)
+        let longNote = dur >= 1000 && word.text.trimmingCharacters(in: .whitespaces).count <= 4
+        let glow = longNote && positionMs >= word.startMs && positionMs < word.endMs ? sin(.pi * prog) : 0
+        Text(word.text)
+            .font(lyricFont)
+            .foregroundStyle(.white.opacity(0.38))
+            .overlay(alignment: .leading) {
+                Text(word.text)
+                    .font(lyricFont)
+                    .foregroundStyle(.white)
+                    .shadow(color: .white.opacity(0.55 * glow), radius: 8 * glow)
+                    .mask {
+                        GeometryReader { g in
+                            let fade = min(1, 14 / max(1, g.size.width))
+                            let edge = -fade / 2 + (1 + fade) * prog
+                            LinearGradient(stops: [
+                                .init(color: .black, location: 0),
+                                .init(color: .black, location: max(0, min(1, edge - fade / 2))),
+                                .init(color: .clear, location: max(0, min(1, edge + fade / 2))),
+                                .init(color: .clear, location: 1),
+                            ], startPoint: .leading, endPoint: .trailing)
+                        }
+                    }
+            }
+            .offset(y: lift)
+    }
+
+    private func easeOutCubic(_ x: Double) -> Double {
+        let t = 1 - min(1, max(0, x))
+        return 1 - t * t * t
+    }
+}
