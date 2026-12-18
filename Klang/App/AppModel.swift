@@ -215,6 +215,8 @@ final class AppModel {
                 recent.insert(song, at: 0)
             }
             loadLyrics(song)
+            // 提前把播放页要用的大封面和取色准备好，点开播放页时不用现算
+            if settings.coverTheme { Task { _ = await PaletteCache.load(song.coverUrl) } }
         } else {
             lyrics = .none
         }

@@ -73,6 +73,14 @@ struct RemoteImage: View {
     var cornerRadius: CGFloat = 8
     @State private var image: UIImage?
 
+    init(url: String?, size: CGFloat = 120, cornerRadius: CGFloat = 8) {
+        self.url = url
+        self.size = size
+        self.cornerRadius = cornerRadius
+        // 已缓存的图在第一帧就画出来，不先闪一下占位（播放页放大动画里很明显）
+        _image = State(initialValue: ImageLoader.shared.cached(url, size: size))
+    }
+
     var body: some View {
         ZStack {
             if let image {
@@ -273,10 +281,12 @@ struct CoverPalette: Equatable {
 struct FluidBackground: View {
     var palette: CoverPalette
     var playing: Bool
+    /// false 时画静止的一帧（播放页打开动画期间）
+    var animating: Bool = true
     @State private var start = Date()
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { tl in
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !animating)) { tl in
             let t = tl.date.timeIntervalSince(start) * (playing ? 1 : 0.25)
             Canvas { ctx, size in
                 let w = size.width, h = size.height

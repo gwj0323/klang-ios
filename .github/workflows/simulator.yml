@@ -38,7 +38,7 @@ jobs:
           xcrun simctl bootstatus "$DEVICE" -b
           xcrun simctl install "$DEVICE" build/Build/Products/Debug-iphonesimulator/Klang.app
           mkdir -p shots
-          for screen in home search me nowplaying lyrics library effects settings bililogin biliplay; do
+          for screen in home search me nowplaying lyrics library effects settings bililogin biliplay more; do
             xcrun simctl terminate "$DEVICE" io.github.gwj0323.klang || true
             xcrun simctl launch "$DEVICE" io.github.gwj0323.klang -debugScreen "$screen"
             sleep 14

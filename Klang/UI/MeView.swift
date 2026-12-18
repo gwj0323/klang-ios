@@ -4,9 +4,9 @@ import SwiftUI
 enum ServiceStyle {
     static func color(_ s: SongSource) -> Color {
         switch s {
-        case .netease: return Color(red: 0.89, green: 0.16, blue: 0.20)
-        case .qq: return Color(red: 0.12, green: 0.75, blue: 0.47)
-        case .bili: return Color(red: 0.98, green: 0.45, blue: 0.62)
+        case .netease: return Color(red: 0.925, green: 0.255, blue: 0.255)
+        case .qq: return Color(red: 0.192, green: 0.761, blue: 0.486)
+        case .bili: return Color(red: 0.984, green: 0.447, blue: 0.6)
         case .local: return .gray
         }
     }
@@ -21,24 +21,87 @@ enum ServiceStyle {
     }
 }
 
-/// 平台图标：已登录是平台色实心圆底 + 白字，带对勾角标；未登录是灰色带加号，点一下去登录。
+/// 三个平台的单色图形，和安卓版 ServiceIcons 同一套 24×24 造型：
+/// 网易云 = 圆环里卷起的音符，QQ 音乐 = 带弧形符尾的八分音符，B站 = 带天线的小电视。
+struct ServiceGlyph: View {
+    var source: SongSource
+    var color: Color
+
+    var body: some View {
+        Canvas { ctx, size in
+            let k = min(size.width, size.height) / 24
+            ctx.scaleBy(x: k, y: k)
+            let shading = GraphicsContext.Shading.color(color)
+            func stroke(_ p: Path, _ w: CGFloat) {
+                ctx.stroke(p, with: shading, style: StrokeStyle(lineWidth: w, lineCap: .round, lineJoin: .round))
+            }
+            switch source {
+            case .netease:
+                stroke(Self.arc(c: CGPoint(x: 12.03, y: 12.58), r: 7.6, from: 234.4, to: -45), 2)
+                stroke(Self.arc(c: CGPoint(x: 11.4, y: 13.4), r: 2.5, from: 0, to: 270), 2)
+                var stem = Path()
+                stem.move(to: CGPoint(x: 13.9, y: 13.4))
+                stem.addLine(to: CGPoint(x: 13.9, y: 8.4))
+                stem.addCurve(to: CGPoint(x: 10.6, y: 5.3), control1: CGPoint(x: 13.9, y: 6.3), control2: CGPoint(x: 12.6, y: 5.1))
+                stroke(stem, 2)
+            case .qq:
+                ctx.fill(Path(ellipseIn: CGRect(x: 6.5, y: 13.8, width: 5.6, height: 5.2)), with: shading)
+                var p = Path()
+                p.move(to: CGPoint(x: 12, y: 16.4))
+                p.addLine(to: CGPoint(x: 12, y: 4.8))
+                p.addCurve(to: CGPoint(x: 16.1, y: 9.1), control1: CGPoint(x: 12.5, y: 7.0), control2: CGPoint(x: 14.4, y: 8.0))
+                p.addCurve(to: CGPoint(x: 17.0, y: 13.6), control1: CGPoint(x: 17.6, y: 10.1), control2: CGPoint(x: 17.9, y: 12.0))
+                stroke(p, 2.2)
+            case .bili:
+                var p = Path()
+                p.move(to: CGPoint(x: 8, y: 3.5)); p.addLine(to: CGPoint(x: 10.5, y: 6))
+                p.move(to: CGPoint(x: 16, y: 3.5)); p.addLine(to: CGPoint(x: 13.5, y: 6))
+                p.addRoundedRect(in: CGRect(x: 3, y: 6.5, width: 18, height: 13.5), cornerSize: CGSize(width: 3, height: 3))
+                p.move(to: CGPoint(x: 8.5, y: 12)); p.addLine(to: CGPoint(x: 8.5, y: 13.5))
+                p.move(to: CGPoint(x: 15.5, y: 12)); p.addLine(to: CGPoint(x: 15.5, y: 13.5))
+                stroke(p, 2)
+            case .local:
+                break
+            }
+        }
+    }
+
+    /// 按角度逐点画圆弧（角度用屏幕坐标，y 朝下），从 from 线性走到 to，方向不会有歧义。
+    private static func arc(c: CGPoint, r: CGFloat, from: Double, to: Double) -> Path {
+        var p = Path()
+        let steps = 48
+        for i in 0...steps {
+            let a = (from + (to - from) * Double(i) / Double(steps)) * .pi / 180
+            let pt = CGPoint(x: c.x + r * cos(a), y: c.y + r * sin(a))
+            if i == 0 { p.move(to: pt) } else { p.addLine(to: pt) }
+        }
+        return p
+    }
+}
+
+/// 平台图标：已登录是平台色实心圆底 + 白色图形，带白底对勾角标；未登录是灰底灰图形，带加号角标。
 struct ServiceIcon: View {
     var source: SongSource
     var connected: Bool
     var size: CGFloat = 44
 
     var body: some View {
+        let tint = ServiceStyle.color(source)
         ZStack(alignment: .bottomTrailing) {
-            Circle().fill(connected ? ServiceStyle.color(source) : Color(.tertiarySystemFill))
+            Circle().fill(connected ? tint : Color(.tertiarySystemFill))
                 .frame(width: size, height: size)
                 .overlay(
-                    Text(ServiceStyle.glyph(source)).font(.system(size: size * 0.42, weight: .heavy, design: .rounded))
-                        .foregroundStyle(connected ? .white : .secondary)
+                    ServiceGlyph(source: source, color: connected ? .white : Color(.secondaryLabel))
+                        .frame(width: size * 0.62, height: size * 0.62)
                 )
-            Image(systemName: connected ? "checkmark.circle.fill" : "plus.circle.fill")
-                .font(.system(size: size * 0.36))
-                .foregroundStyle(connected ? .green : .gray)
-                .background(Circle().fill(Color(.systemBackground)).padding(1))
+            Circle().fill(connected ? Color.white : Color(.systemGray))
+                .frame(width: size * 0.4, height: size * 0.4)
+                .overlay(
+                    Image(systemName: connected ? "checkmark" : "plus")
+                        .font(.system(size: size * 0.22, weight: .bold))
+                        .foregroundStyle(connected ? tint : .white)
+                )
+                .overlay(Circle().stroke(Color(.systemBackground), lineWidth: 2))
                 .offset(x: 3, y: 3)
         }
     }
@@ -52,46 +115,76 @@ struct MeView: View {
         let cloud = app.cloudPlaylists
         let likedCloud = cloud.first { $0.isLiked && $0.source == .netease } ?? cloud.first { $0.isLiked }
         let favorites = app.playlists.favorites
-        List {
-            Section { profile }
-                .listRowInsets(EdgeInsets())
-                .listRowBackground(Color.clear)
+        let favCount = favorites?.songs.count ?? 0
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                profile
 
-            Section {
                 HStack(spacing: 12) {
-                    tile("我喜欢", likedCloud.map { "\($0.trackCount) 首" } ?? "\(favorites?.songs.count ?? 0) 首", cover: likedCloud?.coverUrl ?? favorites?.songs.first?.coverUrl) {
+                    tile("我喜欢", likedCloud.map { "\($0.trackCount) 首" } ?? (favCount > 0 ? "\(favCount) 首" : "收藏的歌曲"),
+                         icon: "heart.fill", cover: likedCloud?.coverUrl ?? favorites?.songs.first?.coverUrl) {
                         if let likedCloud { app.push(.playlist(likedCloud)) } else { app.push(.localPlaylist(LocalPlaylist.favoritesId)) }
                     }
-                    tile("最近播放", app.recent.first?.title ?? "还没有记录", cover: app.recent.first?.coverUrl) { app.push(.recent) }
+                    tile("最近播放", app.recent.first?.title ?? "还没有记录", icon: "clock.fill", cover: app.recent.first?.coverUrl) { app.push(.recent) }
                 }
-            }
-            .listRowInsets(EdgeInsets())
-            .listRowBackground(Color.clear)
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
 
-            Section("我的音乐") {
-                row("歌单", "music.note.list", .red, value: "\(cloud.count + app.playlists.playlists.count) 个") {
-                    app.tab = .library
+                group("我的音乐") {
+                    row("歌单", "music.note.list", Color(red: 0.9, green: 0.28, blue: 0.3), value: count(cloud.count + app.playlists.playlists.count, "个")) {
+                        app.tab = .library
+                    }
+                    divider
+                    row("本地音乐", "music.note.house.fill", Color(red: 0.19, green: 0.64, blue: 0.42), value: count(app.localSongs.count, "首")) {
+                        app.settings.libraryDefaultView = LibraryTab.songs.rawValue
+                        app.tab = .library
+                    }
+                    divider
+                    row("本地收藏", "heart.fill", Color(red: 0.97, green: 0.42, blue: 0.08), value: count(favCount, "首")) {
+                        app.push(.localPlaylist(LocalPlaylist.favoritesId))
+                    }
+                    divider
+                    row("下载管理", "arrow.down", Color(red: 0.07, green: 0.65, blue: 0.58), value: count(app.downloads.items.count, "首")) {
+                        app.push(.downloads)
+                    }
                 }
-                row("本地音乐", "music.note.house", .green, value: app.localSongs.isEmpty ? nil : "\(app.localSongs.count) 首") {
-                    app.settings.libraryDefaultView = LibraryTab.songs.rawValue
-                    app.tab = .library
+                group("聆听") {
+                    row("音效与均衡器", "slider.vertical.3", Color(red: 0, green: 0.56, blue: 1), value: app.dsp.settings.enabled ? "已开启" : nil) { app.push(.effects) }
+                    divider
+                    row("听歌统计", "chart.bar.fill", Color(red: 0.56, green: 0.31, blue: 0.78), value: nil) { app.push(.stats) }
                 }
-                row("本地收藏", "heart", .orange, value: (favorites?.songs.count ?? 0) > 0 ? "\(favorites!.songs.count) 首" : nil) {
-                    app.push(.localPlaylist(LocalPlaylist.favoritesId))
+                group("其他") {
+                    row("设置", "gearshape.fill", Color(red: 0.23, green: 0.25, blue: 0.29), value: nil) { app.push(.settings) }
                 }
-                row("下载管理", "arrow.down.circle", .teal, value: app.downloads.items.isEmpty ? nil : "\(app.downloads.items.count) 首") {
-                    app.push(.downloads)
-                }
-            }
-            Section("聆听") {
-                row("音效与均衡器", "slider.vertical.3", .blue, value: app.dsp.settings.enabled ? "已开启" : nil) { app.push(.effects) }
-                row("听歌统计", "chart.bar.xaxis", .purple, value: nil) { app.push(.stats) }
-            }
-            Section("其他") {
-                row("设置", "gearshape", .gray, value: nil) { app.push(.settings) }
+                Color.clear.frame(height: 24)
             }
         }
+        .background(Color(.systemGroupedBackground))
         .navigationTitle("我的")
+        .toolbar {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button { app.push(.settings) } label: { Image(systemName: "gearshape") }
+                    .tint(.primary)
+            }
+        }
+    }
+
+    private func count(_ n: Int, _ unit: String) -> String? { n > 0 ? "\(n) \(unit)" : nil }
+
+    private var divider: some View {
+        Rectangle().fill(Color(.separator)).frame(height: 0.5).padding(.leading, 58)
+    }
+
+    /// 一组圆角卡片：组名在上，卡片里是若干行。
+    private func group<C: View>(_ title: String, @ViewBuilder _ rows: () -> C) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title).font(.footnote.weight(.semibold)).foregroundStyle(.secondary).padding(.leading, 16)
+            VStack(spacing: 0) { rows() }
+                .background(Color(.secondarySystemGroupedBackground))
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .padding(.horizontal, 16)
+        .padding(.top, 22)
     }
 
     private var profile: some View {
@@ -121,15 +214,24 @@ struct MeView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+        .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .padding(.horizontal, 16)
         .padding(.top, 4)
     }
 
-    private func tile(_ title: String, _ subtitle: String, cover: String?, action: @escaping () -> Void) -> some View {
+    /// 带封面的大入口；没有封面时用浅色底加图标。
+    private func tile(_ title: String, _ subtitle: String, icon: String, cover: String?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                RemoteImage(url: cover, size: 52, cornerRadius: 10).frame(width: 52, height: 52)
+                ZStack {
+                    if cover != nil {
+                        RemoteImage(url: cover, size: 52, cornerRadius: 10)
+                    } else {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.accentColor.opacity(0.15))
+                        Image(systemName: icon).font(.title3).foregroundStyle(Color.accentColor)
+                    }
+                }
+                .frame(width: 52, height: 52)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title).font(.subheadline.weight(.semibold)).lineLimit(1)
                     Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -137,24 +239,57 @@ struct MeView: View {
                 Spacer(minLength: 0)
             }
             .padding(10)
+            .frame(maxWidth: .infinity)
             .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
         }
         .buttonStyle(BouncyStyle(scale: 0.96))
         .foregroundStyle(.primary)
-        .padding(.horizontal, 16)
     }
 
     private func row(_ title: String, _ icon: String, _ color: Color, value: String?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
-                    .frame(width: 30, height: 30).background(color, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-                Text(title).foregroundStyle(.primary)
+            HStack(spacing: 14) {
+                Image(systemName: icon).font(.system(size: 14, weight: .semibold)).foregroundStyle(.white)
+                    .frame(width: 30, height: 30).background(color, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                Text(title).font(.body)
+                Spacer()
+                if let value { Text(value).font(.subheadline).foregroundStyle(.secondary) }
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color(.tertiaryLabel))
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 52)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(RowPressStyle())
+        .foregroundStyle(.primary)
+    }
+}
+
+/// 列表行按下时整行变灰，不把文字染成强调色。
+struct RowPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .background(configuration.isPressed ? Color(.systemFill) : .clear)
+    }
+}
+
+/// 表单里“点进去”的一行：文字保持正文色，右边灰色箭头。
+struct NavRow: View {
+    var title: String
+    var value: String? = nil
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack {
+                Text(title)
                 Spacer()
                 if let value { Text(value).foregroundStyle(.secondary) }
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(.tertiary)
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color(.tertiaryLabel))
             }
+            .contentShape(Rectangle())
         }
+        .foregroundStyle(.primary)
     }
 }
 
@@ -207,8 +342,12 @@ struct SettingsView: View {
                             HStack(spacing: 12) {
                                 ServiceIcon(source: src, connected: false, size: 34)
                                 Text("登录\(src.label)")
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color(.tertiaryLabel))
                             }
+                            .contentShape(Rectangle())
                         }
+                        .foregroundStyle(.primary)
                     }
                 }
             }
@@ -230,7 +369,7 @@ struct SettingsView: View {
                 Toggle("与其他应用同时播放", isOn: $s.mixWithOthers)
                     .onChange(of: s.mixWithOthers) { _, _ in app.player.configureSession() }
                 Toggle("播放页保持屏幕常亮", isOn: $s.keepScreenOn)
-                Button { app.push(.effects) } label: { Text("音效与均衡器") }
+                NavRow(title: "音效与均衡器", value: app.dsp.settings.enabled ? "已开启" : nil) { app.push(.effects) }
             }
             Section {
                 Toggle("逐字歌词", isOn: $s.wordLyrics)
@@ -250,7 +389,7 @@ struct SettingsView: View {
             Section("下载") {
                 Toggle("只在 Wi-Fi 下下载", isOn: $s.downloadWifiOnly)
                 Toggle("统一下载无损音质", isOn: $s.downloadQualityLossless)
-                Button { app.push(.downloads) } label: { Text("下载管理") }
+                NavRow(title: "下载管理") { app.push(.downloads) }
             }
             Section("外观与交互") {
                 Picker("深色模式", selection: $s.themeMode) {
@@ -262,13 +401,16 @@ struct SettingsView: View {
                 Toggle("触感反馈", isOn: $s.haptics)
             }
             Section("数据") {
-                Button { app.push(.storage) } label: { Text("存储空间") }
+                NavRow(title: "存储空间") { app.push(.storage) }
                 Button("清除收听记录", role: .destructive) { confirmHistory = true }
             }
             Section {
-                Link(destination: URL(string: "https://github.com/gwj0323/klang-ios")!) { Label("项目主页", systemImage: "info.circle") }
-                Link(destination: URL(string: "https://github.com/gwj0323/klang-ios/releases")!) { Label("检查更新", systemImage: "arrow.down.circle") }
-                Link(destination: URL(string: "https://github.com/gwj0323/klang-ios/blob/main/PRIVACY.md")!) { Label("隐私声明", systemImage: "hand.raised") }
+                Group {
+                    Link(destination: URL(string: "https://github.com/gwj0323/klang-ios")!) { Label("项目主页", systemImage: "info.circle") }
+                    Link(destination: URL(string: "https://github.com/gwj0323/klang-ios/releases")!) { Label("检查更新", systemImage: "arrow.down.circle") }
+                    Link(destination: URL(string: "https://github.com/gwj0323/klang-ios/blob/main/PRIVACY.md")!) { Label("隐私声明", systemImage: "hand.raised") }
+                }
+                .foregroundStyle(.primary)
                 HStack {
                     Text("版本")
                     Spacer()

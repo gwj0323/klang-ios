@@ -13,20 +13,27 @@ struct NowPlayingView: View {
     @State private var playlistSheet = false
     @State private var effectsSheet = false
     @State private var shareSheet = false
+    @State private var moreSheet = false
+    @State private var qualitySong: Song?
     @State private var dragY: CGFloat = 0
+    /// 打开动画结束前只画轻的东西（静止背景、不建歌词页），动画不掉帧
+    @State private var settled = false
 
     var body: some View {
         let p = app.player
         let song = p.current
         ZStack {
-            FluidBackground(palette: palette, playing: p.isPlaying)
+            FluidBackground(palette: palette, playing: p.isPlaying, animating: settled)
                 .animation(.easeInOut(duration: 1.2), value: palette)
 
             VStack(spacing: 0) {
                 topBar(song)
                 TabView(selection: $page) {
                     coverPage(song).tag(0)
-                    LyricsPane().padding(.horizontal, 20).tag(1)
+                    Group {
+                        if settled || page == 1 { LyricsPane() } else { Color.clear }
+                    }
+                    .padding(.horizontal, 20).tag(1)
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
 
@@ -47,13 +54,38 @@ struct NowPlayingView: View {
                     withAnimation(.spring(response: 0.35, dampingFraction: 0.75)) { dragY = 0 }
                 }
         )
-        .task(id: song?.key) {
-            guard app.settings.coverTheme, let song, let img = await ImageLoader.shared.image(song.coverUrl, size: 200) else {
-                palette = .default
-                return
+        .onAppear {
+            // 取色在切歌时就做好了，打开时直接用，不在动画过程中再算再渐变
+            palette = app.settings.coverTheme ? (PaletteCache.get(song?.coverUrl) ?? .default) : .default
+        }
+        .task {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            settled = true
+            if UserDefaults.standard.string(forKey: "debugScreen") == "more" {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                moreSheet = true
             }
-            let pal = await Task.detached { CoverPalette.from(img) }.value
+        }
+        .task(id: song?.key) {
+            guard app.settings.coverTheme, let song else { palette = .default; return }
+            if let c = PaletteCache.get(song.coverUrl) { palette = c; return }
+            guard let pal = await PaletteCache.load(song.coverUrl) else { palette = .default; return }
             palette = pal
+        }
+        .sheet(isPresented: $moreSheet) {
+            if let s = song {
+                PlayerMoreSheet(
+                    song: s,
+                    onAddToPlaylist: { playlistSheet = true },
+                    onOffset: { offsetSheet = true },
+                    onEffects: { effectsSheet = true },
+                    onShareLyric: { shareSheet = true },
+                    onAnalyze: { qualitySong = s }
+                )
+            }
+        }
+        .sheet(item: $qualitySong) { s in
+            NavigationStack { QualityView(song: s) }
         }
         .sheet(isPresented: $queueSheet) { QueueSheet() }
         .sheet(isPresented: $commentsSheet) { CommentsSheet() }
@@ -98,46 +130,7 @@ struct NowPlayingView: View {
     }
 
     private func moreMenu(_ song: Song?) -> some View {
-        Menu {
-            if let song {
-                Button { playlistSheet = true } label: { Label("加入歌单", systemImage: "text.badge.plus") }
-                if !song.isLocal {
-                    if app.downloads.keys.contains(song.key) {
-                        Label("已下载", systemImage: "checkmark.circle")
-                    } else {
-                        Button { app.download([song]) } label: { Label("下载", systemImage: "arrow.down.circle") }
-                    }
-                }
-                if !song.isLocal, !song.artist.isBlank {
-                    Button { app.openArtistByName(song) } label: { Label("歌手：\(song.artist)", systemImage: "person") }
-                }
-                if !song.isLocal, let id = song.cloudAlbumId, !song.album.isBlank {
-                    Button { app.push(.album(song.source, id, song.album)) } label: { Label("专辑：\(song.album)", systemImage: "square.stack") }
-                }
-                if song.isLocal || app.downloads.keys.contains(song.key) {
-                    Button { app.push(.quality(song)) } label: { Label("音质检测", systemImage: "waveform.badge.magnifyingglass") }
-                }
-            }
-            Button { effectsSheet = true } label: { Label("音效与均衡器", systemImage: "slider.vertical.3") }
-            Button { offsetSheet = true } label: { Label("歌词时间校准", systemImage: "timer") }
-            Button { app.reloadLyrics() } label: { Label("重新查找歌词", systemImage: "arrow.clockwise") }
-            if case .ready = app.lyrics {
-                Button { shareSheet = true } label: { Label("歌词卡片", systemImage: "photo.on.rectangle") }
-            }
-            Menu {
-                ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0], id: \.self) { s in
-                    Button { app.player.setSpeed(Float(s)) } label: {
-                        if Float(s) == app.player.speed { Label("\(s, specifier: "%g")×", systemImage: "checkmark") } else { Text("\(s, specifier: "%g")×") }
-                    }
-                }
-            } label: { Label("播放速度", systemImage: "gauge.with.dots.needle.67percent") }
-            Menu {
-                ForEach([15, 30, 45, 60, 90], id: \.self) { m in
-                    Button("\(m) 分钟后") { app.setSleepTimer(minutes: m) }
-                }
-                if app.sleepAt != nil { Button("关闭定时", role: .destructive) { app.setSleepTimer(minutes: 0) } }
-            } label: { Label(app.sleepAt != nil ? "睡眠定时（已开启）" : "睡眠定时", systemImage: "moon.zzz") }
-        } label: {
+        Button { if song != nil { moreSheet = true } } label: {
             Image(systemName: "ellipsis").font(.title3).frame(width: 44, height: 44)
         }
     }
@@ -245,6 +238,30 @@ struct NowPlayingView: View {
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+    }
+}
+
+extension Song: Identifiable {}
+
+/// 封面取色结果按封面地址缓存。切歌时就算好，播放页打开时同步取。
+@MainActor
+enum PaletteCache {
+    private static var map: [String: CoverPalette] = [:]
+
+    static func get(_ url: String?) -> CoverPalette? {
+        guard let url else { return nil }
+        return map[url]
+    }
+
+    static func load(_ url: String?) async -> CoverPalette? {
+        guard let url else { return nil }
+        if let c = map[url] { return c }
+        // 600 和系统锁屏封面同一份缓存，播放页的大封面也就顺带预载了
+        guard let img = await ImageLoader.shared.image(url, size: 600) else { return nil }
+        let pal = await Task.detached { CoverPalette.from(img) }.value
+        if map.count > 200 { map.removeAll() }
+        map[url] = pal
+        return pal
     }
 }
 
