@@ -180,7 +180,7 @@ struct NowPlayingView: View {
     private func sourceLine(_ song: Song?) -> String {
         guard let song else { return "" }
         let base = app.player.fmActive ? "私人 FM" : song.source.label
-        if let alt = app.altSource[song.key] { return "\(base) · 由\(alt.label)播放" }
+        if let alt = app.altSource[song.key] { return "\(base) · 来自\(alt.label)" }
         return base
     }
 
@@ -329,36 +329,33 @@ struct NowPlayingView: View {
 
 extension Song: Identifiable {}
 
-/// 下滑关闭播放页。
-/// iOS 18 起用系统放大转场自带的手势：边拖边缩小回迷你播放条的封面，和打开动画对得上，这里什么都不加。
-/// iOS 17 没有这个，自己做：跟手下移、同时缩小并加圆角，松手按距离和速度决定关不关。
+/// 下滑关闭播放页：跟手下移，同时缩小并加圆角，松手按距离和速度决定关不关。
+/// 不用系统放大转场自带的关闭手势：它把从左往右的横滑也当成关闭，歌词页就划不回封面了。
 private struct LegacyDragDismiss: ViewModifier {
     @Binding var dragY: CGFloat
     var onDismiss: () -> Void
 
     func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content
-        } else {
-            let progress = min(1, max(0, dragY / 600))
-            content
-                .clipShape(RoundedRectangle(cornerRadius: 40 * progress, style: .continuous))
-                .scaleEffect(1 - 0.12 * progress, anchor: .top)
-                .offset(y: dragY * 0.85)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 16)
-                        .onChanged { v in
-                            if v.translation.height > 0 && abs(v.translation.height) > abs(v.translation.width) { dragY = v.translation.height }
+        let progress = min(1, max(0, dragY / 600))
+        return content
+            .interactiveDismissDisabled()
+            .clipShape(RoundedRectangle(cornerRadius: 40 * progress, style: .continuous))
+            .scaleEffect(1 - 0.12 * progress, anchor: .top)
+            .offset(y: dragY * 0.85)
+            // 用 .gesture 而不是 simultaneousGesture：歌词页里上下滑是滚动歌词，不该拖动整页
+            .gesture(
+                DragGesture(minimumDistance: 20)
+                    .onChanged { v in
+                        if v.translation.height > 0 && abs(v.translation.height) > abs(v.translation.width) * 1.5 { dragY = v.translation.height }
+                    }
+                    .onEnded { v in
+                        if dragY > 0 && (v.translation.height > 140 || v.predictedEndTranslation.height > 380) {
+                            onDismiss()
+                        } else {
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 }
                         }
-                        .onEnded { v in
-                            if v.translation.height > 140 || v.predictedEndTranslation.height > 380 {
-                                onDismiss()
-                            } else {
-                                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 }
-                            }
-                        }
-                )
-        }
+                    }
+            )
     }
 }
 
@@ -376,7 +373,7 @@ struct SleepMenuItems: View {
             }
         }
         Section {
-            Toggle("到点后放完这首再停", isOn: Binding(get: { app.sleepFinishSong }, set: { app.sleepFinishSong = $0 }))
+            Toggle("等歌曲播完再停", isOn: Binding(get: { app.sleepFinishSong }, set: { app.sleepFinishSong = $0 }))
         }
         if app.sleepActive {
             Section {
@@ -391,7 +388,7 @@ struct SleepMenuItems: View {
             let m = max(1, Int(at.timeIntervalSinceNow / 60) + 1)
             return "\(m) 分钟"
         }
-        return app.player.stopAfterCurrent ? "这首放完" : nil
+        return app.player.stopAfterCurrent ? "本曲结束" : nil
     }
 }
 
@@ -593,7 +590,7 @@ struct LyricOffsetSheet: View {
             }
             .buttonStyle(.bordered)
             Button("重置", role: .destructive) { app.resetLyricOffset() }
-            Text("也可以在歌词页长按正在唱的那一句，自动对齐。").font(.footnote).foregroundStyle(.secondary)
+            Text("长按歌词中的一句可快速对齐。").font(.footnote).foregroundStyle(.secondary)
             Spacer()
         }
         .padding()

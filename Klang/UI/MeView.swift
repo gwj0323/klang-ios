@@ -200,7 +200,7 @@ struct MeView: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(name ?? "未登录").font(.title2.bold()).lineLimit(1)
-                    Text(n == 0 ? "点下面的图标登录音乐平台" : "已连接 \(n) 个音乐平台").font(.subheadline).foregroundStyle(.secondary)
+                    Text(n == 0 ? "登录音乐平台" : "已登录 \(n) 个平台").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
             HStack(spacing: 16) {
@@ -362,11 +362,11 @@ struct SettingsView: View {
                 Picker("哔哩哔哩", selection: $s.biliQuality) {
                     ForEach(app.bili.qualities, id: \.key) { Text($0.label).tag($0.key) }
                 }
-            } header: { Text("音质") } footer: { Text("取不到所选音质时会自动降一档。高音质需要对应平台的会员。") }
+            } header: { Text("音质") } footer: { Text("所选音质不可用时会自动降级。") }
             Section("播放") {
                 Toggle("自动续播相似歌曲", isOn: $s.autoContinue)
-                Toggle("放不了时自动换源", isOn: $s.autoSwitchSource)
-                Toggle("播放 / 暂停淡入淡出", isOn: $s.fadePlayPause)
+                Toggle("自动切换音源", isOn: $s.autoSwitchSource)
+                Toggle("淡入淡出", isOn: $s.fadePlayPause)
                 Toggle("拔出耳机时暂停", isOn: $s.pauseOnNoisy)
                 Toggle("与其他应用同时播放", isOn: $s.mixWithOthers)
                     .onChange(of: s.mixWithOthers) { _, _ in app.player.configureSession() }
@@ -383,14 +383,14 @@ struct SettingsView: View {
                     Text("中").tag(1)
                     Text("大").tag(2)
                 }
-                Toggle("锁屏显示歌词", isOn: $s.lyricsInNowPlaying)
-                Toggle("本地歌曲在线匹配歌词", isOn: $s.onlineLyrics)
+                Toggle("在锁屏上显示歌词", isOn: $s.lyricsInNowPlaying)
+                Toggle("为本地歌曲查找歌词", isOn: $s.onlineLyrics)
             } header: { Text("歌词") } footer: {
-                Text("锁屏显示歌词会把锁屏、控制中心和车载蓝牙上的歌名换成当前这句歌词。在线匹配按歌名和歌手搜索网易云和 LRCLIB；本地歌曲旁边有同名 .lrc 时优先用它。")
+                Text("本地歌曲优先使用同名 .lrc 文件。")
             }
             Section("下载") {
                 Toggle("只在 Wi-Fi 下下载", isOn: $s.downloadWifiOnly)
-                Toggle("统一下载无损音质", isOn: $s.downloadQualityLossless)
+                Toggle("始终下载无损", isOn: $s.downloadQualityLossless)
                 NavRow(title: "下载管理") { app.push(.downloads) }
             }
             Section("外观与交互") {
@@ -406,12 +406,10 @@ struct SettingsView: View {
                 Toggle("强制 120Hz 刷新率", isOn: $s.forceHighRefresh)
                     .onChange(of: s.forceHighRefresh) { _, v in HighRefresh.apply(v) }
             } header: { Text("实验性") } footer: {
-                Text(HighRefresh.maxFps >= 120
-                     ? "让屏幕一直保持 120Hz，滑动和动画更顺，但更耗电。系统设置里开了“限制帧速率”时无效。"
-                     : "这台设备的屏幕最高 \(HighRefresh.maxFps)Hz，打开没有效果。")
+                Text(HighRefresh.maxFps >= 120 ? "会增加耗电。" : "此设备不支持 120Hz。")
             }
             Section("数据") {
-                NavRow(title: "存储空间与缓存", value: app.settings.cacheLimitMb == 0 ? "不缓存音频" : nil) { app.push(.storage) }
+                NavRow(title: "存储空间") { app.push(.storage) }
                 Button("清除收听记录", role: .destructive) { confirmHistory = true }
             }
             Section {
@@ -426,14 +424,14 @@ struct SettingsView: View {
                     Spacer()
                     Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "").foregroundStyle(.secondary)
                 }
-            } header: { Text("关于") } footer: { Text("第三方客户端，与网易云音乐、QQ 音乐、哔哩哔哩无关") }
+            } header: { Text("关于") } footer: { Text("非官方客户端") }
         }
         .navigationTitle("设置")
         .confirmationDialog("退出\(confirmLogout?.label ?? "")？", isPresented: Binding(get: { confirmLogout != nil }, set: { if !$0 { confirmLogout = nil } }), titleVisibility: .visible) {
             Button("退出登录", role: .destructive) { if let s = confirmLogout { app.logout(s) } }
         }
-        .confirmationDialog("清除全部收听记录？听歌统计和最近播放会清空。", isPresented: $confirmHistory, titleVisibility: .visible) {
-            Button("清除", role: .destructive) {
+        .confirmationDialog("最近播放和听歌统计将被清空。", isPresented: $confirmHistory, titleVisibility: .visible) {
+            Button("清除收听记录", role: .destructive) {
                 Task {
                     await app.history.clear()
                     app.recent = []

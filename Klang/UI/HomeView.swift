@@ -136,7 +136,7 @@ struct HomeView: View {
 
     private var loginBanner: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("登录后查看每日推荐和你的歌单").font(.subheadline.weight(.semibold))
+            Text("登录以查看每日推荐").font(.subheadline.weight(.semibold))
             HStack {
                 ForEach([SongSource.netease, .qq, .bili], id: \.self) { s in
                     Button(s.label) { app.push(.login(s)) }

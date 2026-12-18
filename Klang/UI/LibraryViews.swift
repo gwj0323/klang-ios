@@ -301,7 +301,7 @@ struct LibraryView: View {
         VStack(spacing: 12) {
             Image(systemName: "music.note.house").font(.system(size: 44)).foregroundStyle(.secondary)
             Text("还没有本地音乐").font(.headline)
-            Text("点右上角的 + 导入音乐文件或文件夹；也可以打开“文件”App，把歌放进“我的 iPhone › Klang”，再下拉刷新。")
+            Text("点右上角的 + 导入，或在“文件”App 中把音乐放进 Klang 文件夹。")
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button("导入音乐") { importFolder = false; importing = true }.buttonStyle(.borderedProminent)
             if app.scanning { ProgressView() }
@@ -353,7 +353,7 @@ struct DownloadsView: View {
             }
             Section {
                 if songs.isEmpty {
-                    Text("还没有下载。在歌曲的菜单里选“下载”，或在歌单右上角选“全部下载”。")
+                    Text("下载的歌曲会显示在这里。")
                         .font(.subheadline).foregroundStyle(.secondary)
                 } else {
                     ForEach(Array(songs.enumerated()), id: \.element.key) { i, s in
@@ -394,7 +394,7 @@ struct StorageView: View {
     var body: some View {
         Form {
             Section {
-                row("本地音乐", usage.localMusic, "文稿目录里的音乐，在“文件”App 中管理")
+                row("本地音乐", usage.localMusic, "在“文件”App 中管理")
                 row("离线下载", usage.downloads, nil)
             } header: { Text("音乐") }
             Section {
@@ -417,7 +417,7 @@ struct StorageView: View {
                     measure()
                 }
             } header: { Text("在线音频缓存") } footer: {
-                Text("在线歌曲边播边存，完整听过一次后再放就不用联网。超过上限时先删最久没听的。下载的歌不算在里面。")
+                Text("听过的歌曲会保存在本机，超出上限时自动删除最早的。")
             }
             Section {
                 row("图片缓存", usage.images + usage.localArt, nil)

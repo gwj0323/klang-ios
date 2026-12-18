@@ -210,7 +210,7 @@ final class AppModel {
             for cand in SourceMatch.candidates(for: song, in: found, loose: src == .bili).prefix(2) {
                 if let s = await streamFor(cand), !s.trial {
                     altSource[song.key] = src
-                    showToast("《\(song.title)》已换成\(src.label)的音源")
+                    showToast("已改用\(src.label)音源")
                     return s.stream
                 }
             }
@@ -345,7 +345,7 @@ final class AppModel {
         sleepTask?.cancel()
         sleepAt = nil
         player.stopAfterCurrent = true
-        showToast("这首放完后停止")
+        showToast("当前歌曲结束后停止")
     }
 
     /// 到点暂停；0 = 关闭。
@@ -355,7 +355,7 @@ final class AppModel {
         guard minutes > 0 else { sleepAt = nil; showToast("已关闭睡眠定时"); return }
         let at = Date().addingTimeInterval(Double(minutes) * 60)
         sleepAt = at
-        showToast(sleepFinishSong ? "\(minutes) 分钟后，放完那首歌再停" : "\(minutes) 分钟后暂停播放")
+        showToast("\(minutes) 分钟后停止播放")
         sleepTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
             guard !Task.isCancelled, let self else { return }

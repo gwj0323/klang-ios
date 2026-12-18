@@ -14,10 +14,7 @@ struct EffectsView: View {
         Form {
             Section {
                 Toggle(isOn: Binding(get: { s.enabled }, set: { v in app.dsp.update { $0.enabled = v } })) {
-                    VStack(alignment: .leading) {
-                        Text("启用音效").fontWeight(.semibold)
-                        Text(s.enabled ? "已开启" : "已关闭，原声输出").font(.caption).foregroundStyle(.secondary)
-                    }
+                    Text("音效")
                 }
             }
             Section("均衡器") {
@@ -156,7 +153,7 @@ struct StatsView: View {
                 let (from, to) = bounds(range)
                 let r = ListeningReport.build(records, from: from, to: to)
                 if r.isEmpty {
-                    Text("这段时间还没有收听记录。听满 5 秒的歌会记在这里，只保存在本机。")
+                    Text("暂无收听记录")
                         .foregroundStyle(.secondary).listRowSeparator(.hidden)
                 } else {
                     content(r)
@@ -202,9 +199,9 @@ struct StatsView: View {
 
         if let (day, sec) = r.busiestDay {
             Section {
-                Text("听得最多的一天是 \(day.formatted(.dateTime.month().day()))，听了 \(hours(sec))。").font(.subheadline)
+                Text("\(day.formatted(.dateTime.month().day())) 听得最多，共 \(hours(sec))").font(.subheadline)
                 if let (at, song) = r.lateNight {
-                    Text("最晚的一次是 \(at.formatted(.dateTime.hour().minute()))，在听《\(song.title)》。").font(.subheadline)
+                    Text("最晚一次在 \(at.formatted(.dateTime.hour().minute()))，《\(song.title)》").font(.subheadline)
                 }
             }
         }
@@ -311,7 +308,7 @@ struct QualityView: View {
                     .chartYAxisLabel("dB")
                     .frame(height: 220)
                 } header: { Text("平均频谱") } footer: {
-                    Text("取歌曲 20%、50%、80% 处各 8 秒计算。有损音频转成无损格式后，高频通常在 16~20 kHz 处被整齐截断。检测是启发式的，结论仅供参考。")
+                    Text("结果仅供参考。")
                 }
             case .failed(let m):
                 Text(m).foregroundStyle(.secondary)
@@ -323,8 +320,8 @@ struct QualityView: View {
         .navigationBarTitleDisplayMode(.inline)
         .task {
             let url: URL? = song.isLocal ? song.localPath.map { AppDirs.documents.appendingPathComponent($0) } : app.downloads.fileFor(song.key)
-            guard let url else { result = .failed("只能检测本地文件或已下载的歌"); return }
-            if let r = await QualityAnalyzer.analyze(url) { result = .done(r) } else { result = .failed("无法分析这个文件（格式不支持或太短）") }
+            guard let url else { result = .failed("仅支持本地或已下载的歌曲"); return }
+            if let r = await QualityAnalyzer.analyze(url) { result = .done(r) } else { result = .failed("无法分析此文件") }
         }
     }
 }

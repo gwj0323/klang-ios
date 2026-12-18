@@ -76,7 +76,7 @@ struct LoginView: View {
                         .buttonStyle(.bordered)
                 }
             }
-            Text("在这台手机上登录：把二维码存到相册，再在\(scanApp) App 的扫一扫里从相册选择。")
+            Text("在本机登录：存到相册后，用\(scanApp)扫一扫从相册选取。")
                 .font(.caption).foregroundStyle(.secondary).multilineTextAlignment(.center).padding(.horizontal, 24)
 
             if source == .netease {
@@ -116,18 +116,18 @@ struct LoginView: View {
         case .expired: return "二维码已过期"
         case .error: return message.isEmpty ? "登录失败" : message
         case .success: return "登录成功"
-        case .waiting: return "打开\(scanApp) App 扫码登录"
+        case .waiting: return "使用\(scanApp)扫码登录"
         }
     }
 
     private func subText(_ now: Date) -> String? {
         if busy { return nil }
         if unstable { return "网络不稳定，正在重试…" }
-        if state == .expired { return "已连续换过 \(autoRefreshes) 次，为省流量暂停自动刷新" }
+        if state == .expired { return "点击二维码刷新" }
         if state == .waiting && expiresAt != .distantFuture {
             let left = max(0, Int(expiresAt.timeIntervalSince(now)))
-            if left == 0 { return "二维码即将刷新…" }
-            return String(format: "二维码 %d:%02d 后自动刷新", left / 60, left % 60) + (autoRefreshes > 0 ? " · 已自动换新" : "")
+            if left == 0 { return "正在刷新…" }
+            return String(format: "%d:%02d 后刷新", left / 60, left % 60)
         }
         return nil
     }
@@ -157,7 +157,7 @@ struct LoginView: View {
         guard let code else {
             busy = false
             state = .error
-            message = "获取二维码失败，请检查网络"
+            message = "无法获取二维码"
             return
         }
         qr = code
@@ -198,7 +198,7 @@ struct LoginView: View {
             if r.transient {
                 failures += 1
                 unstable = true
-                if failures >= 5 { state = .error; message = "网络连接失败，请检查网络后刷新"; return }
+                if failures >= 5 { state = .error; message = "网络连接失败"; return }
                 if longPoll { try? await Task.sleep(nanoseconds: 2_000_000_000) }
                 continue
             }

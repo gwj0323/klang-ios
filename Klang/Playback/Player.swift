@@ -489,7 +489,7 @@ final class Player {
             guard let stream = resolved else {
                 if Task.isCancelled { return }
                 self.isBuffering = false
-                self.errorMessage = "《\(song.title)》无法播放，可能需要登录或会员"
+                self.errorMessage = "无法播放《\(song.title)》"
                 // 放不了就跳下一首（避免整个队列卡住）
                 if autoplay, let n = self.nextIndex(manual: false), n != i { self.load(index: n, autoplay: true) }
                 return
