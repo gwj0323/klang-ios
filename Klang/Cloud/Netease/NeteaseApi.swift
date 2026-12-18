@@ -373,7 +373,7 @@ actor NeteaseApi {
         let h = (await head ?? nil)?.obj("data")?.obj("artist")
         if !ok(a) && !ok(t) { throw HTTPError.message("歌手信息加载失败") }
         let ao = a?.obj("artist")
-        let pic = [h?.str("avatar"), ao?.str("picUrl"), ao?.str("img1v1Url")].compactMap { $0 }.first(where: NetGuard.isNetease)
+        let pic = [h?.str("avatar"), ao?.str("picUrl"), ao?.str("img1v1Url")].compactMap { $0 }.first(where: { NetGuard.isNetease($0) })
         let artist = Artist(
             source: .netease, id: id, name: ao?.str("name") ?? h?.str("name") ?? "未知歌手",
             picUrl: pic.map { Self.thumb($0, 640) },
@@ -435,7 +435,7 @@ actor NeteaseApi {
         return (r.obj("result")?.arr("artists") ?? []).compactMap { a in
             let id = a.int64("id")
             guard id != 0, let name = a.str("name") else { return nil }
-            let pic = [a.str("picUrl"), a.str("img1v1Url")].compactMap { $0 }.first(where: NetGuard.isNetease)
+            let pic = [a.str("picUrl"), a.str("img1v1Url")].compactMap { $0 }.first(where: { NetGuard.isNetease($0) })
             return Artist(source: .netease, id: String(id), name: name, picUrl: pic.map { Self.thumb($0, 300) },
                           songCount: a.int("musicSize"), albumCount: a.int("albumSize"))
         }
