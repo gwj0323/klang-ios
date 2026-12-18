@@ -26,6 +26,15 @@ final class ImageLoader: @unchecked Sendable {
         return memory.object(forKey: "\(url)#\(Int(size))" as NSString)
     }
 
+    /// 已缓存的任意尺寸里最大的一张（大图还没下好时先拿小图顶上）。
+    func anyCached(_ url: String?) -> UIImage? {
+        guard let url else { return nil }
+        for s in [600, 400, 300, 200, 160, 140, 120, 100, 80, 64, 56, 52, 48, 44, 40] {
+            if let m = memory.object(forKey: "\(url)#\(s)" as NSString) { return m }
+        }
+        return nil
+    }
+
     func image(_ url: String?, size: CGFloat) async -> UIImage? {
         guard let url else { return nil }
         let key = "\(url)#\(Int(size))" as NSString

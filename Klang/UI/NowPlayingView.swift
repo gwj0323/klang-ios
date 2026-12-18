@@ -334,7 +334,7 @@ private struct CrossfadeCover: View {
 
     init(url: String?) {
         self.url = url
-        _shown = State(initialValue: (url, ImageLoader.shared.cached(url, size: 600)))
+        _shown = State(initialValue: (url, ImageLoader.shared.anyCached(url)))
     }
 
     var body: some View {
@@ -348,11 +348,19 @@ private struct CrossfadeCover: View {
             }
             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
             .task(id: url) {
-                guard url != shown.url || shown.image == nil else { return }
-                let img = await ImageLoader.shared.image(url, size: 600)
-                guard !Task.isCancelled else { return }
                 var t = Transaction()
                 t.disablesAnimations = true
+                if let big = ImageLoader.shared.cached(url, size: 600) {
+                    withTransaction(t) { shown = (url, big) }
+                    return
+                }
+                // 大图没好：先用列表里已缓存的小图（有点糊），不留着上一首的封面
+                if url != shown.url {
+                    let small = ImageLoader.shared.anyCached(url)
+                    withTransaction(t) { shown = (url, small ?? shown.image) }
+                }
+                let img = await ImageLoader.shared.image(url, size: 600)
+                guard !Task.isCancelled, let img else { return }
                 withTransaction(t) { shown = (url, img) }
             }
     }
