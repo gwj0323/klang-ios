@@ -264,6 +264,15 @@ final class AppModel {
             loadLyrics(song)
             // 提前把播放页要用的大封面和取色准备好，点开播放页时不用现算
             if settings.coverTheme { Task { _ = await PaletteCache.load(song.coverUrl) } }
+            // 顺便把队列里下一首的大封面也载好，切过去时直接有图
+            let q = player.queue
+            if let i = q.firstIndex(where: { $0.key == song.key }), i + 1 < q.count {
+                let next = q[i + 1]
+                Task {
+                    if settings.coverTheme { _ = await PaletteCache.load(next.coverUrl) }
+                    else { _ = await ImageLoader.shared.image(next.coverUrl, size: 600) }
+                }
+            }
         } else {
             lyrics = .none
         }

@@ -212,7 +212,7 @@ struct NowPlayingView: View {
     private func coverPage(_ song: Song?) -> some View {
         VStack(spacing: 24) {
             Spacer(minLength: 24)
-            Artwork(song: song, size: 600, cornerRadius: 14)
+            CrossfadeCover(url: song?.coverUrl)
                 .aspectRatio(1, contentMode: .fit)
                 .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
                 .scaleEffect(app.player.isPlaying ? 1 : 0.88)
@@ -329,6 +329,37 @@ struct NowPlayingView: View {
 
 extension Song: Identifiable {}
 
+/// 播放页的大封面：切歌时旧封面留着，新封面加载好后交叉淡入并轻微放大，不经过灰色占位。
+private struct CrossfadeCover: View {
+    var url: String?
+    @State private var shown: (url: String?, image: UIImage?)
+
+    init(url: String?) {
+        self.url = url
+        _shown = State(initialValue: (url, ImageLoader.shared.cached(url, size: 600)))
+    }
+
+    var body: some View {
+        Color.white.opacity(0.08)
+            .overlay {
+                if let img = shown.image {
+                    Image(uiImage: img).resizable().scaledToFill()
+                        .id(shown.url)
+                        .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 1.04)), removal: .opacity))
+                } else {
+                    Image(systemName: "music.note").font(.system(size: 60)).foregroundStyle(.white.opacity(0.3))
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .task(id: url) {
+                guard url != shown.url || shown.image == nil else { return }
+                let img = await ImageLoader.shared.image(url, size: 600)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.35)) { shown = (url, img) }
+            }
+    }
+}
+
 /// 下滑关闭播放页：跟手下移，同时缩小并加圆角，松手按距离和速度决定关不关。
 private struct LegacyDragDismiss: ViewModifier {
     @Binding var dragY: CGFloat
@@ -338,7 +369,7 @@ private struct LegacyDragDismiss: ViewModifier {
         let progress = min(1, max(0, dragY / 600))
         return content
             .interactiveDismissDisabled()
-            .clipShape(RoundedRectangle(cornerRadius: 40 * progress, style: .continuous))
+            // 不加 clipShape：会把伸进状态栏和底部的背景裁掉，上下出现黑边
             .scaleEffect(1 - 0.12 * progress, anchor: .top)
             .offset(y: dragY * 0.85)
             // 用 .gesture 而不是 simultaneousGesture：歌词页里上下滑是滚动歌词，不该拖动整页
