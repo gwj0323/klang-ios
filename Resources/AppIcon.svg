@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <!-- 与 WinUI / 安卓版同一套图形：深石板色斜向渐变底 + 鼠尾草绿光晕，K + 三道声波 -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1024" y2="1024" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#242830"/>
+      <stop offset="0.48" stop-color="#191C22"/>
+      <stop offset="1" stop-color="#101216"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="493" cy="512" r="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#A5C3B2" stop-opacity="0.22"/>
+      <stop offset="0.5" stop-color="#A5C3B2" stop-opacity="0.05"/>
+      <stop offset="1" stop-color="#000000" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <rect width="1024" height="1024" fill="url(#glow)"/>
+  <g transform="translate(512 512) scale(1.62) translate(-257 -256)">
+    <path fill="#F8FAFC" d="M125,136 L125,136 A19,19 0 0,1 144,155 L144,357 A19,19 0 0,1 106,357 L106,155 A19,19 0 0,1 125,136 Z"/>
+    <path fill="none" stroke="#F8FAFC" stroke-width="38" stroke-linecap="round" stroke-linejoin="round" d="M280,142 L166,256 L280,370"/>
+    <path fill="none" stroke="#A5C6B4" stroke-opacity="0.92" stroke-width="17" stroke-linecap="round" d="M315,170 A170,170 0 0,1 315,342"/>
+    <path fill="none" stroke="#A5C6B4" stroke-opacity="0.55" stroke-width="13" stroke-linecap="round" d="M361,173 A212,212 0 0,1 361,339"/>
+    <path fill="none" stroke="#A5C6B4" stroke-opacity="0.24" stroke-width="9" stroke-linecap="round" d="M408,186 A252,252 0 0,1 408,326"/>
+  </g>
+</svg>

@@ -26,7 +26,8 @@ jobs:
 
       - name: Generate project
         run: |
-          brew install xcodegen
+          brew install xcodegen librsvg
+          rsvg-convert -w 1024 -h 1024 Resources/AppIcon.svg -o Klang/Assets.xcassets/AppIcon.appiconset/icon.png
           xcodegen generate
 
       - name: Build
@@ -53,6 +54,11 @@ jobs:
         with:
           name: build-log
           path: build.log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-icon
+          path: Klang/Assets.xcassets/AppIcon.appiconset/icon.png
 
       - uses: actions/upload-artifact@v4
         with:
