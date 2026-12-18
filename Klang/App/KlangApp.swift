@@ -35,6 +35,21 @@ struct RootView: View {
         .onChange(of: app.player.errorMessage) { _, msg in
             if let msg { app.showToast(msg); app.player.errorMessage = nil }
         }
+        .task {
+            // 自动化截图用：启动参数 -debugScreen 直接打开某个页面
+            switch UserDefaults.standard.string(forKey: "debugScreen") {
+            case "search": app.tab = .search
+            case "me": app.tab = .me
+            case "library": app.tab = .library
+            case "nowplaying":
+                try? await Task.sleep(nanoseconds: 6_000_000_000)
+                if let songs = app.home.newSongs.value, !songs.isEmpty {
+                    app.play(songs, 0)
+                    app.nowPlayingOpen = true
+                }
+            default: break
+            }
+        }
     }
 
     @ViewBuilder

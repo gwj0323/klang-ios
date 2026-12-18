@@ -1,0 +1,61 @@
+name: Simulator smoke test
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Select newest Xcode
+        run: |
+          XCODE=$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)
+          sudo xcode-select -s "$XCODE"
+
+      - name: Generate project
+        run: |
+          brew install xcodegen librsvg
+          rsvg-convert -w 1024 -h 1024 Resources/AppIcon.svg -o Klang/Assets.xcassets/AppIcon.appiconset/icon.png
+          xcodegen generate
+
+      - name: Build for simulator
+        run: |
+          xcodebuild -project Klang.xcodeproj -scheme Klang -configuration Debug \
+            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO build > build.log 2>&1 || true
+          grep -E " error: " build.log | sort -u | head -40 || true
+          grep -q "BUILD SUCCEEDED" build.log
+
+      - name: Run in simulator
+        run: |
+          set -x
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
+          xcrun simctl boot "$DEVICE"
+          xcrun simctl bootstatus "$DEVICE" -b
+          xcrun simctl install "$DEVICE" build/Build/Products/Debug-iphonesimulator/Klang.app
+          mkdir -p shots
+          for screen in home search me nowplaying; do
+            xcrun simctl terminate "$DEVICE" io.github.gwj0323.klang || true
+            xcrun simctl launch "$DEVICE" io.github.gwj0323.klang -debugScreen "$screen"
+            sleep 14
+            xcrun simctl io "$DEVICE" screenshot "shots/$screen.png"
+            if ! xcrun simctl spawn "$DEVICE" launchctl list | grep -q io.github.gwj0323.klang; then
+              echo "::error::App is not running after launching $screen (crashed?)"
+              FAILED=1
+            fi
+          done
+          xcrun simctl spawn "$DEVICE" log show --last 3m --predicate 'process == "Klang"' --style compact > app.log 2>&1 || true
+          find ~/Library/Logs/DiagnosticReports -name 'Klang*' -exec cp {} shots/ \; 2>/dev/null || true
+          test -z "$FAILED"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator-shots
+          path: |
+            shots
+            app.log
