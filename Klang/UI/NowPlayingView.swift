@@ -229,6 +229,8 @@ struct NowPlayingView: View {
             }
             .scrollTargetLayout()
         }
+        // 封面的影子会伸出这一块，不裁掉
+        .scrollClipDisabled()
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: Binding<Int?>(get: { page }, set: { if let v = $0 { page = v } }))
         .frame(maxHeight: .infinity)
@@ -240,9 +242,9 @@ struct NowPlayingView: View {
             Spacer(minLength: 24)
             CrossfadeCover(url: song?.coverUrl)
                 .aspectRatio(1, contentMode: .fit)
-                .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
                 // 展开、收起时封面由动画里的那张代替
                 .opacity(app.transition.flying ? 0 : 1)
+                .background { CoverShadow(visible: !app.transition.flying) }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("playerPage")) } action: { r in
                     // 翻到歌词页时封面在屏幕外，那个位置不要
                     if r.minX >= 0 { app.transition.cover = r }

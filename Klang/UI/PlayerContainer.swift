@@ -215,7 +215,7 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
         art.frame = r
         art.layer.cornerRadius = radius
         let pad = Self.shadowPad / Self.shadowSide * r.width
-        artShadow.frame = r.insetBy(dx: -pad, dy: -pad).offsetBy(dx: 0, dy: 12 * r.width / Self.shadowSide)
+        artShadow.frame = r.insetBy(dx: -pad, dy: -pad)
         artShadow.alpha = shadow
     }
 
@@ -229,8 +229,10 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
             return
         }
         // 展开到一半就收起（或反过来）时封面已经在路上，接着飞，不重新摆位置
-        if art.isHidden {
+        // （刚展开完的交接期也重新摆：那时飞行的阴影正在淡出）
+        if art.isHidden || !t.flying {
             art.image = img
+            artShadow.layer.removeAllAnimations()
             UIView.performWithoutAnimation { placeArt(r, radius: radius, shadow: shadow) }
             art.isHidden = false
             artShadow.isHidden = false
@@ -263,17 +265,19 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
         beginFlight(at: app.transition.miniArt, radius: 8, shadow: 0)
 
         let flying = !art.isHidden
-        UIView.animate(springDuration: 0.46, bounce: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+        glide(0.5) {
             self.placeFull()
             if flying { self.placeArt(self.app.transition.cover, radius: 14, shadow: 1) }
-        } completion: { _ in
+        } completion: {
             guard id == self.run else { return }
             self.moving = false
             self.keepHighRate(false)
             self.card.layer.cornerRadius = 0
-            // 先让页面里的大封面显示出来，再拿掉飞过来的那张，中间不会空一帧
+            // 先让页面里的大封面显示出来，再拿掉飞过来的那张，中间不会空一帧；
+            // 两边的阴影同时一进一出，不会叠深
             self.app.transition.flying = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+            self.fade(self.artShadow, 0, 0.15, 0)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                 if id == self.run { self.endFlight() }
             }
         }
@@ -292,7 +296,7 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
         beginFlight(at: app.transition.cover.offsetBy(dx: 0, dy: card.frame.minY), radius: 14, shadow: 1)
 
         let flying = !art.isHidden
-        UIView.animate(springDuration: 0.42, bounce: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+        glide(0.44) {
             let r = self.miniRect
             self.card.frame = r
             self.card.layer.cornerRadius = self.miniRadius
@@ -300,7 +304,7 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
             self.tint.center = CGPoint(x: r.width / 2, y: self.size.height / 2)
             self.dim.alpha = 0
             if flying { self.placeArt(self.app.transition.miniArt, radius: 8, shadow: 0) }
-        } completion: { _ in
+        } completion: {
             guard id == self.run else { return }
             self.keepHighRate(false)
             self.onClosed()
@@ -309,6 +313,14 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
         fade(page?.view, 0, 0.18, 0.04)
         fade(mini?.view, 1, 0.16, 0.2)
         fade(tint, 0, 0.16, 0.22)
+    }
+
+    /// 位置和大小用系统弹出页的那条减速曲线：最后正好停在终点。弹簧的尾巴会被截断，结束时跳一个像素。
+    private func glide(_ duration: Double, _ changes: @escaping () -> Void, completion: @escaping () -> Void) {
+        let a = UIViewPropertyAnimator(duration: duration, controlPoint1: CGPoint(x: 0.32, y: 0.72), controlPoint2: CGPoint(x: 0, y: 1), animations: changes)
+        a.isUserInteractionEnabled = true
+        a.addCompletion { _ in completion() }
+        a.startAnimation()
     }
 
     private func fade(_ v: UIView?, _ alpha: CGFloat, _ duration: Double, _ delay: Double) {
@@ -322,6 +334,7 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
     @objc private func panned(_ g: UIPanGestureRecognizer) {
         switch g.state {
         case .began:
+            endFlight()
             card.layer.cornerRadius = max(screenRadius, 20)
             follow(g.translation(in: view).y)
         case .changed:
@@ -382,24 +395,40 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
     }
 
     /// 封面的影子预先画成一张图，动画里只缩放它，不用每帧重算模糊
-    private static let shadowSide: CGFloat = 354
-    private static let shadowPad: CGFloat = 60
-    private static let shadowImage: UIImage = {
+    static let shadowSide: CGFloat = 354
+    static let shadowPad: CGFloat = 80
+    static let shadowImage: UIImage = {
         let full = shadowSide + shadowPad * 2
         let f = UIGraphicsImageRendererFormat()
         f.scale = 1
+        f.opaque = false
         return UIGraphicsImageRenderer(size: CGSize(width: full, height: full), format: f).image { c in
-            let r = CGRect(x: shadowPad, y: shadowPad, width: shadowSide, height: shadowSide)
-            c.cgContext.setShadow(offset: .zero, blur: 48, color: UIColor.black.withAlphaComponent(0.35).cgColor)
+            // 只要影子、不要形状本身：形状画在图外面，用偏移把影子投回来
+            let away = full * 2
+            let r = CGRect(x: shadowPad - away, y: shadowPad, width: shadowSide, height: shadowSide)
+            c.cgContext.setShadow(offset: CGSize(width: away, height: 12), blur: 48, color: UIColor.black.withAlphaComponent(0.35).cgColor)
             UIColor.black.setFill()
-            let path = UIBezierPath(roundedRect: r, cornerRadius: 14)
-            path.fill()
-            // 封面盖着的地方挖空，免得圆角边上透出黑边
-            c.cgContext.setShadow(offset: .zero, blur: 0, color: nil)
-            c.cgContext.setBlendMode(.clear)
-            UIBezierPath(roundedRect: r.insetBy(dx: 1, dy: 1), cornerRadius: 13).fill()
+            UIBezierPath(roundedRect: r, cornerRadius: 14).fill()
         }
     }()
+}
+
+/// 大封面的影子，和飞行时用的是同一张图，交接时看不出差别
+struct CoverShadow: View {
+    var visible: Bool
+
+    var body: some View {
+        GeometryReader { g in
+            let pad = PlayerStage.shadowPad / PlayerStage.shadowSide * g.size.width
+            Image(uiImage: PlayerStage.shadowImage)
+                .resizable()
+                .frame(width: g.size.width + pad * 2, height: g.size.height + pad * 2)
+                .offset(x: -pad, y: -pad)
+        }
+        .opacity(visible ? 1 : 0)
+        .animation(visible ? .easeInOut(duration: 0.15) : nil, value: visible)
+        .allowsHitTesting(false)
+    }
 }
 
 /// 卡片底色：和播放页背景同色的渐变，播放页淡入之前先垫着
