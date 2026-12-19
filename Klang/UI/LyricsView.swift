@@ -52,10 +52,12 @@ private struct SyncedLyrics: View {
         GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView(showsIndicators: false) {
-                    LazyVStack(alignment: .leading, spacing: 0) {
+                    // 不用 LazyVStack：滚动动画中途补新行时，它会有一帧位置算错，整页抽一下
+                    VStack(alignment: .leading, spacing: 0) {
                         Color.clear.frame(height: geo.size.height * 0.3)
                         ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
-                            LyricRow(line: line, index: i, active: active, visible: visible)
+                            // 离得远的行样子都一样，距离封顶后换句时它们不用重画
+                            LyricRow(line: line, distance: active < 0 ? 3 : min(4, abs(i - active)), visible: visible)
                                 .id(i)
                                 .onTapGesture { app.player.seek(to: max(0, line.timeMs - app.lyricDelta)) }
                                 // 长按只弹菜单，不直接改时间：按住歌词时很容易误触
@@ -123,13 +125,12 @@ private struct OnUserScroll: ViewModifier {
 private struct LyricRow: View {
     @Environment(AppModel.self) private var app
     var line: LyricLine
-    var index: Int
-    var active: Int
+    /// 和当前句隔几行，0 = 当前句
+    var distance: Int
     var visible: Bool
 
     var body: some View {
-        let isActive = index == active
-        let distance = active < 0 ? 3 : abs(index - active)
+        let isActive = distance == 0
         VStack(alignment: .leading, spacing: 4) {
             if let words = line.words, !words.isEmpty, isActive {
                 TimelineView(.animation(minimumInterval: visible ? nil : 0.5)) { _ in
@@ -151,7 +152,7 @@ private struct LyricRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .scaleEffect(isActive ? 1 : 0.94, anchor: .leading)
         .opacity(isActive ? 1 : distance == 1 ? 0.5 : 0.32)
-        .blur(radius: isActive ? 0 : CGFloat(min(distance, 4)) * 0.4)
+        .blur(radius: isActive ? 0 : CGFloat(distance) * 0.4)
         .animation(.spring(response: 0.4, dampingFraction: 0.85), value: isActive)
         .contentShape(Rectangle())
     }
