@@ -278,11 +278,15 @@ struct RowPressStyle: ButtonStyle {
 struct NavRow: View {
     var title: String
     var value: String? = nil
+    var icon: String? = nil
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
             HStack {
+                if let icon {
+                    Image(systemName: icon).font(.system(size: 19)).foregroundStyle(Color.accentColor).frame(width: 28).padding(.trailing, 4)
+                }
                 Text(title)
                 Spacer()
                 if let value { Text(value).foregroundStyle(.secondary) }
@@ -314,130 +318,5 @@ struct PlaylistRow: View {
         .padding(.vertical, 6)
         .foregroundStyle(.primary)
         .contentShape(Rectangle())
-    }
-}
-
-/// 设置，对应安卓版 SettingsScreens：账号、音质、播放、歌词、下载、外观、存储、关于。
-struct SettingsView: View {
-    @Environment(AppModel.self) private var app
-    @State private var confirmLogout: SongSource?
-    @State private var confirmHistory = false
-
-    var body: some View {
-        @Bindable var s = app.settings
-        Form {
-            Section("账号") {
-                ForEach([SongSource.netease, .qq, .bili], id: \.self) { src in
-                    if let acc = app.account(src) {
-                        HStack(spacing: 12) {
-                            ServiceIcon(source: src, connected: true, size: 34)
-                            VStack(alignment: .leading) {
-                                Text(acc.name)
-                                Text(src.label).font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer()
-                            Button("退出", role: .destructive) { confirmLogout = src }.buttonStyle(.borderless)
-                        }
-                    } else {
-                        Button { app.push(.login(src)) } label: {
-                            HStack(spacing: 12) {
-                                ServiceIcon(source: src, connected: false, size: 34)
-                                Text("登录\(src.label)")
-                                Spacer()
-                                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(Color(.tertiaryLabel))
-                            }
-                            .contentShape(Rectangle())
-                        }
-                        .foregroundStyle(.primary)
-                    }
-                }
-            }
-            Section {
-                Picker("网易云音乐", selection: $s.neteaseQuality) {
-                    ForEach(app.netease.qualities, id: \.key) { Text($0.label).tag($0.key) }
-                }
-                Picker("QQ 音乐", selection: $s.qqQuality) {
-                    ForEach(app.qq.qualities, id: \.key) { Text($0.label).tag($0.key) }
-                }
-                Picker("哔哩哔哩", selection: $s.biliQuality) {
-                    ForEach(app.bili.qualities, id: \.key) { Text($0.label).tag($0.key) }
-                }
-            } header: { Text("音质") } footer: { Text("所选音质不可用时会自动降级。") }
-            Section("播放") {
-                Toggle("自动续播相似歌曲", isOn: $s.autoContinue)
-                Toggle("自动切换音源", isOn: $s.autoSwitchSource)
-                Toggle("淡入淡出", isOn: $s.fadePlayPause)
-                Toggle("拔出耳机时暂停", isOn: $s.pauseOnNoisy)
-                Toggle("与其他应用同时播放", isOn: $s.mixWithOthers)
-                    .onChange(of: s.mixWithOthers) { _, _ in app.player.configureSession() }
-                Toggle("播放页保持屏幕常亮", isOn: $s.keepScreenOn)
-                NavRow(title: "音效与均衡器", value: app.dsp.settings.enabled ? "已开启" : nil) { app.push(.effects) }
-            }
-            Section {
-                Toggle("逐字歌词", isOn: $s.wordLyrics)
-                    .onChange(of: s.wordLyrics) { _, _ in if let c = app.player.current { app.loadLyrics(c) } }
-                Toggle("显示翻译", isOn: $s.showTranslation)
-                Toggle("显示罗马音", isOn: $s.showRoma)
-                Picker("歌词字号", selection: $s.lyricSize) {
-                    Text("小").tag(0)
-                    Text("中").tag(1)
-                    Text("大").tag(2)
-                }
-                Toggle("在锁屏上显示歌词", isOn: $s.lyricsInNowPlaying)
-                Toggle("为本地歌曲查找歌词", isOn: $s.onlineLyrics)
-            } header: { Text("歌词") } footer: {
-                Text("本地歌曲优先使用同名 .lrc 文件。")
-            }
-            Section("下载") {
-                Toggle("只在 Wi-Fi 下下载", isOn: $s.downloadWifiOnly)
-                Toggle("始终下载无损", isOn: $s.downloadQualityLossless)
-                NavRow(title: "下载管理") { app.push(.downloads) }
-            }
-            Section("外观与交互") {
-                Picker("深色模式", selection: $s.themeMode) {
-                    Text("跟随系统").tag("system")
-                    Text("浅色").tag("light")
-                    Text("深色").tag("dark")
-                }
-                Toggle("播放页颜色跟随封面", isOn: $s.coverTheme)
-                Toggle("触感反馈", isOn: $s.haptics)
-            }
-            Section {
-                Toggle("强制 120Hz 刷新率", isOn: $s.forceHighRefresh)
-                    .onChange(of: s.forceHighRefresh) { _, v in HighRefresh.apply(v) }
-            } header: { Text("实验性") } footer: {
-                Text(HighRefresh.maxFps >= 120 ? "会增加耗电。" : "此设备不支持 120Hz。")
-            }
-            Section("数据") {
-                NavRow(title: "存储空间") { app.push(.storage) }
-                Button("清除收听记录", role: .destructive) { confirmHistory = true }
-            }
-            Section {
-                Group {
-                    Link(destination: URL(string: "https://github.com/gwj0323/klang-ios")!) { Label("项目主页", systemImage: "info.circle") }
-                    Link(destination: URL(string: "https://github.com/gwj0323/klang-ios/releases")!) { Label("检查更新", systemImage: "arrow.down.circle") }
-                    Link(destination: URL(string: "https://github.com/gwj0323/klang-ios/blob/main/PRIVACY.md")!) { Label("隐私声明", systemImage: "hand.raised") }
-                }
-                .foregroundStyle(.primary)
-                HStack {
-                    Text("版本")
-                    Spacer()
-                    Text(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "").foregroundStyle(.secondary)
-                }
-            } header: { Text("关于") } footer: { Text("非官方客户端") }
-        }
-        .navigationTitle("设置")
-        .confirmationDialog("退出\(confirmLogout?.label ?? "")？", isPresented: Binding(get: { confirmLogout != nil }, set: { if !$0 { confirmLogout = nil } }), titleVisibility: .visible) {
-            Button("退出登录", role: .destructive) { if let s = confirmLogout { app.logout(s) } }
-        }
-        .confirmationDialog("最近播放和听歌统计将被清空。", isPresented: $confirmHistory, titleVisibility: .visible) {
-            Button("清除收听记录", role: .destructive) {
-                Task {
-                    await app.history.clear()
-                    app.recent = []
-                    app.showToast("已清除收听记录")
-                }
-            }
-        }
     }
 }

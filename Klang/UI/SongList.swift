@@ -9,6 +9,7 @@ enum Route: Hashable {
     case login(SongSource)
     case recent
     case settings
+    case settingsPage(SettingsPage)
     case localPlaylist(String)
     case localGroup(String, [Song])
     case downloads
@@ -241,6 +242,8 @@ struct RouteView: View {
             LoginView(source: src)
         case .settings:
             SettingsView()
+        case .settingsPage(let page):
+            SettingsPageView(page: page)
         case .localPlaylist(let id):
             LocalPlaylistView(id: id)
         case .localGroup(let title, let songs):

@@ -108,210 +108,6 @@ struct LocalPlaylistView: View {
     }
 }
 
-// MARK: - 曲库
-
-enum LibraryTab: String, CaseIterable {
-    case playlists, songs, artists, albums, folders
-    var label: String {
-        switch self {
-        case .playlists: return "歌单"
-        case .songs: return "歌曲"
-        case .artists: return "歌手"
-        case .albums: return "专辑"
-        case .folders: return "文件夹"
-        }
-    }
-}
-
-enum SortMode: String, CaseIterable {
-    case added, title, artist, album, duration
-    var label: String {
-        switch self {
-        case .added: return "添加时间"
-        case .title: return "标题"
-        case .artist: return "歌手"
-        case .album: return "专辑"
-        case .duration: return "时长"
-        }
-    }
-}
-
-/// 曲库：歌单（本地 + 云端）、本地歌曲 / 歌手 / 专辑 / 文件夹。导入文件或文件夹，也可以在“文件”App 里把歌拖进 Klang 文件夹。
-struct LibraryView: View {
-    @Environment(AppModel.self) private var app
-    @State private var tab: LibraryTab = LibraryTab(rawValue: Settings.shared.libraryDefaultView) ?? .playlists
-    @State private var sort: SortMode = .added
-    @State private var importing = false
-    @State private var importFolder = false
-    @State private var creating = false
-    @State private var newName = ""
-    @State private var filter = ""
-
-    var body: some View {
-        List {
-            Picker("视图", selection: $tab) {
-                ForEach(LibraryTab.allCases, id: \.self) { Text($0.label).tag($0) }
-            }
-            .pickerStyle(.segmented)
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 8, trailing: 16))
-
-            switch tab {
-            case .playlists: playlistsSection
-            case .songs: songsSection
-            case .artists: groupSection(groupBy: { $0.artist.isBlank ? "未知歌手" : $0.artist }, icon: "person.crop.circle")
-            case .albums: groupSection(groupBy: { $0.album.isBlank ? "未知专辑" : $0.album }, icon: "square.stack")
-            case .folders: groupSection(groupBy: { s in
-                let p = (s.localPath ?? "") as NSString
-                let d = p.deletingLastPathComponent
-                return d.isEmpty ? "Klang" : d
-            }, icon: "folder")
-            }
-        }
-        .listStyle(.plain)
-        .navigationTitle("曲库")
-        .searchable(text: $filter, placement: .navigationBarDrawer(displayMode: .automatic), prompt: "在曲库中查找")
-        .refreshable { app.rescanLibrary() }
-        .onChange(of: tab) { _, t in app.settings.libraryDefaultView = t.rawValue }
-        .onChange(of: app.settings.libraryDefaultView) { _, v in
-            if let t = LibraryTab(rawValue: v), t != tab { tab = t }
-        }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Button { importFolder = false; importing = true } label: { Label("导入音乐文件", systemImage: "doc.badge.plus") }
-                    Button { importFolder = true; importing = true } label: { Label("导入文件夹", systemImage: "folder.badge.plus") }
-                    Button { creating = true } label: { Label("新建歌单", systemImage: "music.note.list") }
-                    Button { app.rescanLibrary() } label: { Label("重新扫描", systemImage: "arrow.clockwise") }
-                    if tab == .songs {
-                        Picker("排序", selection: $sort) {
-                            ForEach(SortMode.allCases, id: \.self) { Text($0.label).tag($0) }
-                        }
-                    }
-                } label: { Image(systemName: "plus.circle") }
-            }
-        }
-        .fileImporter(isPresented: $importing, allowedContentTypes: importFolder ? [.folder] : [.audio], allowsMultipleSelection: !importFolder) { r in
-            if case .success(let urls) = r { app.importFiles(urls) }
-        }
-        .alert("新建歌单", isPresented: $creating) {
-            TextField("歌单名称", text: $newName)
-            Button("取消", role: .cancel) { newName = "" }
-            Button("创建") {
-                let id = app.playlists.create(newName)
-                newName = ""
-                app.push(.localPlaylist(id))
-            }
-        }
-    }
-
-    private var filtered: [Song] {
-        let kw = filter.trimmingCharacters(in: .whitespaces)
-        guard !kw.isEmpty else { return app.localSongs }
-        return app.localSongs.filter {
-            $0.title.localizedCaseInsensitiveContains(kw) || $0.artist.localizedCaseInsensitiveContains(kw) || $0.album.localizedCaseInsensitiveContains(kw)
-        }
-    }
-
-    @ViewBuilder
-    private var playlistsSection: some View {
-        Section("本地歌单") {
-            ForEach(app.playlists.playlists) { p in
-                Button { app.push(.localPlaylist(p.id)) } label: {
-                    HStack(spacing: 12) {
-                        PlaylistCover(p: p, size: 52)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(p.name).foregroundStyle(.primary)
-                            Text("\(p.songs.count) 首").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-        }
-        let cloud = app.cloudPlaylists
-        if !cloud.isEmpty {
-            Section("云端歌单") {
-                ForEach(cloud, id: \.self) { p in
-                    Button { app.push(.playlist(p)) } label: { PlaylistRow(p: p).padding(.horizontal, -16) }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    private var songsSection: some View {
-        let list = sorted(filtered)
-        if app.localSongs.isEmpty {
-            emptyLocal
-        } else {
-            Section {
-                ForEach(Array(list.enumerated()), id: \.element.key) { i, s in
-                    SongRow(song: s, showSource: false) { app.play(list, i) }
-                        .listRowInsets(EdgeInsets())
-                        .swipeActions {
-                            Button(role: .destructive) { app.deleteLocal(s) } label: { Label("删除", systemImage: "trash") }
-                        }
-                }
-            } header: {
-                HStack {
-                    Text("\(list.count) 首")
-                    Spacer()
-                    Button { app.player.shuffleAll(list) } label: { Label("随机播放", systemImage: "shuffle") }.font(.caption)
-                }
-            }
-        }
-    }
-
-    private func sorted(_ list: [Song]) -> [Song] {
-        switch sort {
-        case .added: return list
-        case .title: return list.sorted { $0.title.localizedStandardCompare($1.title) == .orderedAscending }
-        case .artist: return list.sorted { $0.artist.localizedStandardCompare($1.artist) == .orderedAscending }
-        case .album: return list.sorted { $0.album.localizedStandardCompare($1.album) == .orderedAscending }
-        case .duration: return list.sorted { $0.durationMs > $1.durationMs }
-        }
-    }
-
-    @ViewBuilder
-    private func groupSection(groupBy: @escaping (Song) -> String, icon: String) -> some View {
-        if app.localSongs.isEmpty {
-            emptyLocal
-        } else {
-            let groups = Dictionary(grouping: filtered, by: groupBy).sorted { $0.key.localizedStandardCompare($1.key) == .orderedAscending }
-            ForEach(groups, id: \.key) { name, songs in
-                Button { app.push(.localGroup(name, songs)) } label: {
-                    HStack(spacing: 12) {
-                        if icon == "folder" {
-                            Image(systemName: icon).font(.title2).foregroundStyle(Color.accentColor).frame(width: 48, height: 48)
-                        } else {
-                            Artwork(song: songs.first(where: { $0.coverUrl != nil }) ?? songs.first, size: 48, cornerRadius: icon == "person.crop.circle" ? 24 : 8)
-                                .frame(width: 48, height: 48)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(name).foregroundStyle(.primary).lineLimit(1)
-                            Text("\(songs.count) 首").font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private var emptyLocal: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "music.note.house").font(.system(size: 44)).foregroundStyle(.secondary)
-            Text("还没有本地音乐").font(.headline)
-            Text("点右上角的 + 导入，或在“文件”App 中把音乐放进 Klang 文件夹。")
-                .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
-            Button("导入音乐") { importFolder = false; importing = true }.buttonStyle(.borderedProminent)
-            if app.scanning { ProgressView() }
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 40)
-        .listRowSeparator(.hidden)
-    }
-}
-
 // MARK: - 下载管理
 
 struct DownloadsView: View {
@@ -391,12 +187,16 @@ struct StorageView: View {
     @Environment(AppModel.self) private var app
     @State private var usage = StorageUsage()
     @State private var loaded = false
+    @State private var confirmHistory = false
+
     var body: some View {
+        @Bindable var s = app.settings
         Form {
-            Section {
-                row("本地音乐", usage.localMusic, "在“文件”App 中管理")
-                row("离线下载", usage.downloads, nil)
-            } header: { Text("音乐") }
+            Section("下载") {
+                Toggle("只在 Wi-Fi 下下载", isOn: $s.downloadWifiOnly)
+                Toggle("始终下载无损", isOn: $s.downloadQualityLossless)
+                NavRow(title: "下载管理", value: loaded ? formatBytes(usage.downloads) : nil) { app.push(.downloads) }
+            }
             Section {
                 Picker("缓存上限", selection: Binding(get: { app.settings.cacheLimitMb }, set: { app.settings.cacheLimitMb = $0 })) {
                     Text("不缓存").tag(0)
@@ -420,26 +220,32 @@ struct StorageView: View {
                 Text("听过的歌曲会保存在本机，超出上限时自动删除最早的。")
             }
             Section {
-                row("图片缓存", usage.images + usage.localArt, nil)
-                Button("清除图片缓存") {
+                row("图片、歌词和列表", usage.images + usage.localArt + usage.lyrics + usage.lists, nil)
+                Button("清除其他缓存", role: .destructive) {
                     ImageLoader.shared.clear()
-                    app.showToast("已清除图片缓存")
-                    measure()
-                }
-                row("歌词缓存", usage.lyrics, nil)
-                Button("清除歌词缓存") {
                     try? FileManager.default.removeItem(at: AppDirs.support.appendingPathComponent("lyrics"))
-                    app.showToast("已清除歌词缓存")
-                    measure()
-                }
-                row("列表缓存", usage.lists, "首页和歌单的离线副本")
-                Button("清除列表缓存") {
                     Task { await app.listCache.clearAll(); measure() }
-                    app.showToast("已清除列表缓存")
+                    app.showToast("已清除缓存")
                 }
             } header: { Text("其他缓存") }
+            Section {
+                row("本地音乐", usage.localMusic, "在“文件”App 中管理")
+            }
+            Section {
+                Button("清除收听记录", role: .destructive) { confirmHistory = true }
+                    .confirmationDialog("最近播放和听歌统计将被清空。", isPresented: $confirmHistory, titleVisibility: .visible) {
+                        Button("清除收听记录", role: .destructive) {
+                            Task {
+                                await app.history.clear()
+                                app.recent = []
+                                app.showToast("已清除收听记录")
+                            }
+                        }
+                    }
+            }
         }
-        .navigationTitle("存储空间")
+        .navigationTitle("下载与存储")
+        .navigationBarTitleDisplayMode(.inline)
         .overlay { if !loaded { ProgressView() } }
         .task { measure() }
     }
