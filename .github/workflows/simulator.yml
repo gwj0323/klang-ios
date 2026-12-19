@@ -3,6 +3,11 @@ name: Simulator smoke test
 on:
   # 只在需要时手动跑
   workflow_dispatch:
+    inputs:
+      playback_only:
+        description: 只跑播放自检，不截各个页面
+        type: boolean
+        default: false
 
 jobs:
   smoke:
@@ -69,6 +74,7 @@ jobs:
           rm -f "$T"
           shot "$DEVICE" 02-resume resume 4
           waitdone 8 "$T"; cp "$T" shots/resume.txt || true
+          if [ "${{ inputs.playback_only }}" = "true" ]; then test ! -e shots/crashed.txt; exit; fi
 
           shot "$DEVICE" 03-home home 10
           shot "$DEVICE" 04-search search 8

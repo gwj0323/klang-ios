@@ -71,9 +71,23 @@ enum DebugHarness {
         func playing(_ after: Int64 = 1500) -> Bool { p.isPlaying && !p.isBuffering && p.positionMs > after }
         func state() -> String { "song=\(p.current?.title.prefix(16) ?? "-") pos=\(p.positionMs) dur=\(p.durationMs) tag=\(p.qualityTag ?? "-") err=\(p.errorMessage ?? app.toast ?? "-")" }
 
-        _ = await until(20) { app.home.biliHot.value?.isEmpty == false }
-        let list = Array((app.home.biliHot.value ?? []).filter { $0.durationMs > 60_000 && $0.durationMs < 420_000 }.prefix(8))
-        log("bili songs \(list.count)")
+        for _ in 0..<3 {
+            _ = await until(15) { app.home.biliHot.value?.isEmpty == false }
+            if app.home.biliHot.value?.isEmpty == false { break }
+            log("INFO bili hot unavailable: \(app.home.biliHot)")
+            app.refreshHome()
+        }
+        func usable(_ s: [Song]?) -> [Song] { Array((s ?? []).filter { !$0.unavailable && $0.durationMs > 60_000 && $0.durationMs < 420_000 }.prefix(8)) }
+        var list = usable(app.home.biliHot.value)
+        if list.count < 5 { list = usable(try? await app.bili.search("翻唱")); log("INFO using bili search") }
+        if list.count < 5 {
+            log("INFO using netease songs")
+            // 有的歌在境外放不了，先挑出能取到地址的
+            for s in usable(app.home.newSongs.value) + usable(app.home.newSongs.value?.reversed()) where !list.contains(where: { $0.key == s.key }) {
+                if let i = await app.netease.streamInfo(s.id, quality: "standard"), !i.trial { list.append(s) }
+            }
+        }
+        log("songs \(list.count) from \(list.first?.source.rawValue ?? "-")")
         guard list.count >= 5 else { log("FAIL not enough songs"); log("DONE"); return }
 
         app.play(list, 0)
