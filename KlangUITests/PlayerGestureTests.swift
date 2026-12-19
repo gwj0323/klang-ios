@@ -20,7 +20,8 @@ final class PlayerGestureTests: XCTestCase {
 
     private func open(_ step: String) {
         XCTAssertTrue(mini.waitForExistence(timeout: 5), "\(step)：没有迷你播放条")
-        mini.coordinate(withNormalizedOffset: CGVector(dx: 0.35, dy: 0.5)).tap()
+        // 按屏幕位置点：系统有时给不出播放条的坐标，按元素点会直接报错
+        at(0.4, 0.868).tap()
         XCTAssertTrue(lyricsTab.waitForExistence(timeout: 4), "\(step)：播放页没有打开")
         sleep(1)
     }

@@ -101,6 +101,7 @@ private struct PullDown: ViewModifier {
 
     /// iOS 17 用：这次拖动是不是往下拉，nil 还没定
     @State private var pulling: Bool?
+    @GestureState private var touching = false
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
@@ -118,7 +119,17 @@ private struct PullDown: ViewModifier {
                         if pulling == true { onEnd(v.velocity.height) }
                         pulling = nil
                     }
+                    .updating($touching) { _, s, _ in s = true }
             )
+            .onChange(of: touching) { _, on in
+                // 手势被系统中断时没有“松手”，这里把页面放回去
+                guard !on else { return }
+                Task { @MainActor in
+                    await Task.yield()
+                    if pulling == true { onCancel() }
+                    pulling = nil
+                }
+            }
         }
     }
 }
