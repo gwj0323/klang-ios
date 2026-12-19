@@ -224,7 +224,11 @@ final class Player {
             l.start()
             loader = l
         } else {
-            asset = AVURLAsset(url: stream.url, options: stream.headers.isEmpty ? nil : ["AVURLAssetHTTPHeaderFieldsKey": stream.headers])
+            var options: [String: Any] = [:]
+            if !stream.headers.isEmpty { options["AVURLAssetHTTPHeaderFieldsKey"] = stream.headers }
+            // 变码率的 MP3 拖动进度时位置是估算的，歌词会跟着偏；本地文件让系统算准
+            if stream.url.isFileURL { options[AVURLAssetPreferPreciseDurationAndTimingKey] = true }
+            asset = AVURLAsset(url: stream.url, options: options)
         }
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = .timeDomain

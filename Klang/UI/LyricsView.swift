@@ -22,7 +22,7 @@ final class StableLineIndex {
     }
 }
 
-/// 歌词页：当前句居中偏上、自动滚动；手动滑动后 3 秒内不跟随；点一句跳过去，长按对齐。
+/// 歌词页：当前句居中偏上、自动滚动；手动滑动后 3 秒内不跟随；点一句跳过去，长按出菜单（对齐、拷贝）。
 struct LyricsPane: View {
     @Environment(AppModel.self) private var app
     /// 停在封面页时歌词页看不见：放慢刷新省电，只保持当前句大致对得上
@@ -57,8 +57,12 @@ private struct SyncedLyrics: View {
                         ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
                             LyricRow(line: line, index: i, active: active, visible: visible)
                                 .id(i)
-                                .onTapGesture { app.player.seek(to: max(0, line.timeMs - app.lyricOffset)) }
-                                .onLongPressGesture { app.alignLyricLine(line) }
+                                .onTapGesture { app.player.seek(to: max(0, line.timeMs - app.lyricDelta)) }
+                                // 长按只弹菜单，不直接改时间：按住歌词时很容易误触
+                                .contextMenu {
+                                    Button { app.alignLyricLine(line) } label: { Label("正在唱这一句", systemImage: "text.line.first.and.arrowtriangle.forward") }
+                                    Button { UIPasteboard.general.string = line.text } label: { Label("拷贝", systemImage: "doc.on.doc") }
+                                }
                         }
                         Color.clear.frame(height: geo.size.height * 0.7)
                     }
@@ -92,7 +96,7 @@ private struct SyncedLyrics: View {
         .background(
             TimelineView(.animation(minimumInterval: visible ? nil : 0.5)) { ctx in
                 Color.clear.onChange(of: ctx.date) { _, _ in
-                    let pos = app.player.positionMs + app.lyricOffset
+                    let pos = app.player.positionMs + app.lyricDelta
                     let a = stable.update(LrcParser.activeIndex(lines, pos), pos)
                     if a != active { active = a }
                 }
@@ -129,7 +133,7 @@ private struct LyricRow: View {
         VStack(alignment: .leading, spacing: 4) {
             if let words = line.words, !words.isEmpty, isActive {
                 TimelineView(.animation(minimumInterval: visible ? nil : 0.5)) { _ in
-                    KaraokeLine(words: words, positionMs: app.player.positionMs + app.lyricOffset)
+                    KaraokeLine(words: words, positionMs: app.player.positionMs + app.lyricDelta)
                 }
             } else {
                 Text(line.text).font(lyricFont).foregroundStyle(.white)

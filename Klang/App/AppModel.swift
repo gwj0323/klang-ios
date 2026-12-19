@@ -70,10 +70,16 @@ final class AppModel {
     var neteaseLiked: Set<String> = []
     var recent: [Song] = []
     var lyrics: LyricsState = .none
+    /// 用户自己校准的时间差
     var lyricOffset: Int64 = 0
+    /// 放的是试听片段时，片段在整首歌里的起点
+    var lyricShift: Int64 = 0
     var toast: String?
     /// 换源播放的歌：歌曲 key -> 实际来源平台（播放页显示）
     var altSource: [String: SongSource] = [:]
+    /// 换源后实际放的那首；试听片段在整首歌里的起点
+    @ObservationIgnored private var altSong: [String: Song] = [:]
+    @ObservationIgnored private var trialShift: [String: Int64] = [:]
 
     /// 本地音乐
     var localSongs: [Song] = []
@@ -172,7 +178,11 @@ final class AppModel {
 
     private func resolve(_ song: Song) async -> ResolvedStream? {
         // 下载过的歌优先用本地文件
-        if let f = downloads.fileFor(song.key) { return ResolvedStream(url: f) }
+        if let f = downloads.fileFor(song.key) {
+            altSource[song.key] = nil
+            setAudioVersion(song, alt: nil, shiftMs: 0)
+            return ResolvedStream(url: f)
+        }
         switch song.source {
         case .local:
             guard let p = song.localPath else { return nil }
@@ -181,28 +191,38 @@ final class AppModel {
         default:
             if let s = await streamFor(song) {
                 altSource[song.key] = nil
-                if !s.trial { return s.stream }
+                if !s.trial { setAudioVersion(song, alt: nil, shiftMs: 0); return s.stream }
                 // 只给了试听片段：先找别的平台的完整版，找不到再放试听
-                return await alternative(for: song) ?? s.stream
+                if let full = await alternative(for: song) { return full }
+                setAudioVersion(song, alt: nil, shiftMs: s.trialStartMs)
+                return s.stream
             }
             return await alternative(for: song)
         }
     }
 
     /// 这首歌在自己平台上的地址。trial = 只是会员歌的试听片段。
-    private func streamFor(_ song: Song) async -> (stream: ResolvedStream, trial: Bool)? {
+    private func streamFor(_ song: Song) async -> (stream: ResolvedStream, trial: Bool, trialStartMs: Int64)? {
         let quality = settings.quality(for: song.source)
         let cacheKey = "\(song.key)|\(quality)"
         // 以前完整听过、还在缓存里的，直接放本地文件，不用联网
-        if AudioCache.enabled, let f = AudioCache.file(for: cacheKey) { return (ResolvedStream(url: f), false) }
+        if AudioCache.enabled, let f = AudioCache.file(for: cacheKey) { return (ResolvedStream(url: f), false, 0) }
         if song.source == .netease {
             guard let info = await netease.streamInfo(song.id, quality: quality), let url = URL(string: info.url) else { return nil }
             let headers = ["Referer": "https://music.163.com/", "User-Agent": NeteaseClient.userAgent]
             // 试听片段不进缓存，免得以后一直放到半截
-            return (ResolvedStream(url: url, headers: headers, cacheKey: info.trial ? nil : cacheKey), info.trial)
+            return (ResolvedStream(url: url, headers: headers, cacheKey: info.trial ? nil : cacheKey), info.trial, info.trialStartMs)
         }
         guard let (url, headers, _) = try? await remoteSource(song, quality: quality) else { return nil }
-        return (ResolvedStream(url: url, headers: headers, cacheKey: cacheKey), false)
+        return (ResolvedStream(url: url, headers: headers, cacheKey: cacheKey), false, 0)
+    }
+
+    /// 记下实际放的是哪个版本，歌词跟着它走。取地址比读歌词晚，正在放的这首变了要重读。
+    private func setAudioVersion(_ song: Song, alt: Song?, shiftMs: Int64) {
+        guard altSong[song.key]?.key != alt?.key || trialShift[song.key] ?? 0 != shiftMs else { return }
+        altSong[song.key] = alt
+        trialShift[song.key] = shiftMs == 0 ? nil : shiftMs
+        if player.current?.key == song.key { loadLyrics(song) }
     }
 
     /// 换源：按歌名和歌手去其他平台搜同一首，能放就用它。
@@ -221,6 +241,7 @@ final class AppModel {
             for cand in SourceMatch.candidates(for: song, in: found, loose: src == .bili).prefix(2) {
                 if let s = await streamFor(cand), !s.trial {
                     altSource[song.key] = src
+                    setAudioVersion(song, alt: cand, shiftMs: 0)
                     showToast("已改用\(src.label)音源")
                     return s.stream
                 }
@@ -236,6 +257,8 @@ final class AppModel {
             guard let info = await netease.streamInfo(song.id, quality: quality), let url = URL(string: info.url) else {
                 throw HTTPError.message("取不到播放地址，可能需要登录或会员")
             }
+            // 只有下载会走到这里：试听片段不当整首存下来
+            if info.trial { throw HTTPError.message("这首歌需要会员，只能试听") }
             return (url, ["Referer": "https://music.163.com/", "User-Agent": NeteaseClient.userAgent], info.level)
         case .qq:
             guard let s = await qq.streamUrl(song.id, quality: quality, knownMediaMid: song.mediaMid), let url = URL(string: s) else {
@@ -407,7 +430,7 @@ final class AppModel {
                     if self.player.lyricLine != nil { self.player.lyricLine = nil }
                     continue
                 }
-                let i = LrcParser.activeIndex(lines, self.player.positionMs + self.lyricOffset)
+                let i = LrcParser.activeIndex(lines, self.player.positionMs + self.lyricDelta)
                 let text = i >= 0 ? lines[i].text.trimmingCharacters(in: .whitespaces) : ""
                 self.player.lyricLine = text.isEmpty ? nil : text
             }
@@ -484,12 +507,18 @@ final class AppModel {
 
     func loadLyrics(_ song: Song) {
         lyrics = .loading
-        lyricOffset = lyricsRepo.offsetMs(song)
+        let alt = altSong[song.key]
+        lyricOffset = lyricsRepo.offsetMs(alt ?? song)
+        lyricShift = trialShift[song.key] ?? 0
         let word = settings.wordLyrics
         let online = settings.onlineLyrics
         Task {
-            let b = await lyricsRepo.load(song, allowOnline: online)
-            guard player.current?.key == song.key else { return }
+            var b: LyricBundle?
+            // 换源后用实际在放的那一版的歌词；B 站视频没有自己的歌词，还用原曲的
+            if let alt, alt.source != .bili { b = await lyricsRepo.load(alt, allowOnline: online) }
+            if b == nil { b = await lyricsRepo.load(song, allowOnline: online) }
+            // 等歌词的时候切了歌，或者又换了源：这份作废
+            guard player.current?.key == song.key, altSong[song.key]?.key == alt?.key else { return }
             if let b {
                 let lines = LrcParser.parseBundle(b, wordByWord: word)
                 lyrics = lines.isEmpty ? .empty : .ready(lines)
@@ -499,30 +528,46 @@ final class AppModel {
         }
     }
 
+    /// 正在放的实际是哪首（换源后是别的平台那首）：时间校准按它记。
+    private var lyricSong: Song? { player.current.map { altSong[$0.key] ?? $0 } }
+
+    /// 歌词时间和播放位置的总差值
+    var lyricDelta: Int64 { lyricOffset + lyricShift }
+
+    /// 重新找歌词，同时清掉这首的时间校准。
     func reloadLyrics() {
-        guard let s = player.current else { return }
+        guard let s = player.current, let l = lyricSong else { return }
+        lyricsRepo.setOffsetMs(l, 0)
         Task {
             await lyricsRepo.clear(s)
+            await lyricsRepo.clear(l)
             loadLyrics(s)
         }
     }
 
     func nudgeLyricOffset(_ delta: Int64) {
-        guard let s = player.current else { return }
+        guard let s = lyricSong else { return }
         lyricOffset += delta
         lyricsRepo.setOffsetMs(s, lyricOffset)
     }
 
+    /// 清掉所有歌曲的时间校准。
+    func clearAllLyricOffsets() {
+        lyricsRepo.clearOffsets()
+        lyricOffset = 0
+        showToast("已清除所有歌词校准")
+    }
+
     func resetLyricOffset() {
-        guard let s = player.current else { return }
+        guard let s = lyricSong else { return }
         lyricOffset = 0
         lyricsRepo.setOffsetMs(s, 0)
     }
 
-    /// 长按正在唱的那句：把这一句对齐到当前播放位置。
+    /// 把这一句对齐到当前播放位置。
     func alignLyricLine(_ line: LyricLine) {
-        guard let s = player.current else { return }
-        lyricOffset = line.timeMs - player.positionMs
+        guard let s = lyricSong else { return }
+        lyricOffset = line.timeMs - player.positionMs - lyricShift
         lyricsRepo.setOffsetMs(s, lyricOffset)
         showToast("已对齐到这一句")
     }

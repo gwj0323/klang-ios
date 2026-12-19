@@ -138,6 +138,7 @@ private struct PlaybackSettings: View {
 
 private struct LyricSettings: View {
     @Environment(AppModel.self) private var app
+    @State private var confirmClear = false
 
     var body: some View {
         @Bindable var s = app.settings
@@ -156,6 +157,12 @@ private struct LyricSettings: View {
         Section {
             Toggle("为本地歌曲查找歌词", isOn: $s.onlineLyrics)
         } footer: { Text("本地歌曲优先使用同名 .lrc 文件。") }
+        Section {
+            Button("清除所有歌词校准", role: .destructive) { confirmClear = true }
+                .confirmationDialog("清除所有歌曲的歌词时间校准？", isPresented: $confirmClear, titleVisibility: .visible) {
+                    Button("清除", role: .destructive) { app.clearAllLyricOffsets() }
+                }
+        } footer: { Text("很多歌的歌词都偏快或偏慢时，可以清除后重新试。") }
     }
 }
 

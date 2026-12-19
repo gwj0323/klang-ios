@@ -21,9 +21,11 @@ enum LrclibClient {
         var bestDiff = Double.greatestFiniteMagnitude
         for case let e as JSON in arr {
             guard let s = synced(e) else { continue }
+            guard SourceMatch.norm(e.str("trackName") ?? "") == SourceMatch.norm(t) else { continue }
             let d = e.double("duration")
-            let diff = (durSec <= 0 || d <= 0) ? 0 : abs(d - durSec)
-            if diff > 6 { continue }
+            // 时长不明的排在最后
+            let diff = (durSec <= 0 || d <= 0) ? 3 : abs(d - durSec)
+            if diff > 3 { continue }
             if diff < bestDiff { best = s; bestDiff = diff }
         }
         return best
@@ -63,7 +65,8 @@ actor LyricsRepository {
 
     private func file(_ song: Song) -> URL {
         let safe = song.key.replacingOccurrences(of: "[^A-Za-z0-9_.-]", with: "_", options: .regularExpression)
-        return dir.appendingPathComponent(safe + ".json")
+        // 靠搜索匹配来的歌词，0.2.18 以前可能配错歌，换个文件名让它们重新找
+        return dir.appendingPathComponent(safe + (song.source == .netease ? ".json" : ".v2.json"))
     }
 
     func load(_ song: Song, allowOnline: Bool) async -> LyricBundle? {
@@ -102,20 +105,38 @@ actor LyricsRepository {
         return nil
     }
 
-    /// 先在网易云按歌名 + 歌手搜，时长差 3 秒内才算同一首；再退到 LRCLIB。
+    /// 先在网易云按歌名 + 歌手搜，再退到 LRCLIB。
     private func fetchForLocal(_ song: Song) async throws -> LyricBundle? {
         let q = [song.title, song.artist].filter { !$0.isBlank }.joined(separator: " ")
         if let hits = try? await netease.search(q, limit: 10) {
-            let match = hits.first { h in
-                (song.durationMs <= 0 || h.durationMs <= 0 || abs(h.durationMs - song.durationMs) <= 3000) &&
-                    h.title.caseInsensitiveCompare(song.title) == .orderedSame
-            } ?? hits.first { h in
-                song.durationMs > 0 && h.durationMs > 0 && abs(h.durationMs - song.durationMs) <= 2000
+            for h in Self.matches(song, in: hits).prefix(2) {
+                if let b = try? await netease.lyrics(h.id), !b.isEmpty { return b }
             }
-            if let match, let b = try? await netease.lyrics(match.id), !b.isEmpty { return b }
         }
         return try await LrclibClient.fetchSynced(title: song.title, artist: song.artist, album: song.album, durationMs: song.durationMs)
             .map { LyricBundle(lrc: $0) }
+    }
+
+    /// 搜索结果里能确认是同一首的：歌名必须相同，时长差 3 秒内；歌手对得上的排前面。
+    /// 歌手对不上（B 站的歌手可能是 UP 主）时，时长要几乎一样才算。宁可没有歌词，也不放别的歌的。
+    private static func matches(_ song: Song, in hits: [Song]) -> [Song] {
+        let title = SourceMatch.norm(song.title)
+        guard !title.isEmpty else { return [] }
+        let artists = SourceMatch.artistSet(song.artist)
+        func diff(_ h: Song) -> Int64? {
+            song.durationMs > 0 && h.durationMs > 0 ? abs(h.durationMs - song.durationMs) : nil
+        }
+        func sameArtist(_ h: Song) -> Bool {
+            let a = h.artist.lowercased()
+            return artists.contains { a.contains($0) }
+        }
+        let ok = hits.filter { h in
+            guard SourceMatch.norm(h.title) == title else { return false }
+            guard let d = diff(h) else { return sameArtist(h) }
+            return d <= (sameArtist(h) ? 3000 : 1000)
+        }
+        return ok.filter(sameArtist).sorted { (diff($0) ?? 3000) < (diff($1) ?? 3000) }
+            + ok.filter { !sameArtist($0) }.sorted { (diff($0) ?? 3000) < (diff($1) ?? 3000) }
     }
 
     func clear(_ song: Song) {
@@ -125,6 +146,10 @@ actor LyricsRepository {
 
     nonisolated func offsetMs(_ song: Song) -> Int64 {
         Int64(UserDefaults(suiteName: "lyric_offsets")?.integer(forKey: song.key) ?? 0)
+    }
+
+    nonisolated func clearOffsets() {
+        UserDefaults(suiteName: "lyric_offsets")?.removePersistentDomain(forName: "lyric_offsets")
     }
 
     nonisolated func setOffsetMs(_ song: Song, _ ms: Int64) {

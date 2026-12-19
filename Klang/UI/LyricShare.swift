@@ -51,7 +51,7 @@ struct LyricShareSheet: View {
             }
         }
         .task {
-            let i = LrcParser.activeIndex(lines, app.player.positionMs + app.lyricOffset)
+            let i = LrcParser.activeIndex(lines, app.player.positionMs + app.lyricDelta)
             if i >= 0 { picked = Set((i..<min(lines.count, i + 2)).filter { !lines[$0].text.isBlank }) }
             cover = await ImageLoader.shared.image(song.coverUrl, size: 300)
             if let cover { palette = await Task.detached { CoverPalette.from(cover) }.value }

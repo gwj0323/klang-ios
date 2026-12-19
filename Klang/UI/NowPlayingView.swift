@@ -40,6 +40,13 @@ struct NowPlayingView: View {
             // 这一页各行高度固定，字号放大到这里为止，再大会叠在一起
             .dynamicTypeSize(...DynamicTypeSize.xLarge)
         }
+        // 首页那层的提示会被播放页挡住，这里再显示一份
+        .overlay(alignment: .bottom) {
+            if let t = app.toast {
+                ToastView(text: t).padding(.bottom, insets.bottom + 60).transition(.opacity).allowsHitTesting(false)
+            }
+        }
+        .animation(.easeOut(duration: 0.2), value: app.toast)
         .coordinateSpace(.named("playerPage"))
         .onChange(of: page, initial: true) { _, v in app.transition.onLyrics = v == 1 }
         .onAppear {
@@ -552,7 +559,7 @@ struct CoverLyricLine: View {
         TimelineView(.periodic(from: .now, by: 0.1)) { _ in
             let text: String = {
                 guard case .ready(let lines) = app.lyrics else { return "" }
-                let i = LrcParser.activeIndex(lines, app.player.positionMs + app.lyricOffset)
+                let i = LrcParser.activeIndex(lines, app.player.positionMs + app.lyricDelta)
                 return lines.indices.contains(i) ? lines[i].text : ""
             }()
             Text(text)
@@ -668,7 +675,7 @@ struct LyricOffsetSheet: View {
             }
             .buttonStyle(.bordered)
             Button("重置", role: .destructive) { app.resetLyricOffset() }
-            Text("长按歌词中的一句可快速对齐。").font(.footnote).foregroundStyle(.secondary)
+            Text("唱到哪一句，就长按哪一句，选“正在唱这一句”。").font(.footnote).foregroundStyle(.secondary)
             Spacer()
         }
         .padding()
