@@ -6,8 +6,6 @@ struct NowPlayingView: View {
     @Environment(AppModel.self) private var app
     /// 外壳铺满整个屏幕，状态栏和底部横条的高度由它传进来
     var insets: EdgeInsets
-    /// 展开、收起时封面由动画里的那张代替
-    var hideCover: Bool
     @State private var page = 0
     @State private var palette = CoverPalette.default
     @State private var queueSheet = false
@@ -243,7 +241,8 @@ struct NowPlayingView: View {
             CrossfadeCover(url: song?.coverUrl)
                 .aspectRatio(1, contentMode: .fit)
                 .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
-                .opacity(hideCover ? 0 : 1)
+                // 展开、收起时封面由动画里的那张代替
+                .opacity(app.transition.flying ? 0 : 1)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("playerPage")) } action: { r in
                     // 翻到歌词页时封面在屏幕外，那个位置不要
                     if r.minX >= 0 { app.transition.cover = r }

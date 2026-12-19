@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// 迷你播放条和播放页之间传位置用：展开动画从播放条的位置长大，封面从小封面的位置飞到大封面。
 @MainActor
@@ -6,10 +7,12 @@ import SwiftUI
 final class PlayerTransition {
     /// 播放页这一层是否在屏幕上（包括展开、收起的过程）。这期间真正的播放条内容藏起来，由动画里的那份代替
     var shown = false
+    /// 封面正由动画里的那张代替，播放页自己的大封面先藏起来
+    var flying = false
     /// 播放页里大封面的位置（相对播放页左上角）
-    var cover: CGRect = .zero
+    @ObservationIgnored var cover: CGRect = .zero
     /// 停在歌词页
-    var onLyrics = false
+    @ObservationIgnored var onLyrics = false
     /// 封面 / 歌词那一块的位置：歌词页里在这块上下滑是滚动歌词，不收起
     @ObservationIgnored var pager: CGRect = .zero
     /// 迷你播放条和上面小封面的位置（屏幕坐标）
@@ -17,195 +20,170 @@ final class PlayerTransition {
     @ObservationIgnored var miniArt: CGRect = .zero
 }
 
-/// 播放页的外壳：自己做展开、收起和下滑，不用系统转场。
+/// 播放页的外壳：自己做展开、收起和下拉，不用系统转场。
 /// 放在一个没有动画、背景透明的 fullScreenCover 里，这样状态栏和弹出的菜单都照常。
-struct PlayerContainer: View {
-    @Environment(AppModel.self) private var app
+/// 动画用 UIKit 一次性交给系统渲染进程去跑：展开时 App 正忙着搭播放页，逐帧由 SwiftUI 算会掉帧。
+struct PlayerContainer: UIViewControllerRepresentable {
+    var app: AppModel
+    var open: Bool
     /// 外面页面的深浅色：动画开头的播放条要和真的那条一样
     var outerScheme: ColorScheme
     var onClosed: () -> Void
 
-    /// 0 = 迷你播放条，1 = 全屏
-    @State private var progress: Double = 0
-    @State private var dragY: CGFloat = 0
-    @State private var moving = true
-
-    var body: some View {
-        GeometryReader { g in
-            let i = g.safeAreaInsets
-            let size = CGSize(width: g.size.width + i.leading + i.trailing, height: g.size.height + i.top + i.bottom)
-            PlayerCard(progress: progress, dragY: dragY, size: size, insets: i, moving: moving,
-                       mini: startRect(size, i), miniArt: app.transition.miniArt, outerScheme: outerScheme)
-                .ignoresSafeArea()
-        }
-        .modifier(PullDown(
-            canBegin: { start in !moving && app.nowPlayingOpen && !(app.transition.onLyrics && app.transition.pager.contains(start)) },
-            onMove: { dragY = max(0, $0) },
-            onEnd: { velocity in
-                if dragY > 170 || velocity > 900 { app.nowPlayingOpen = false } else { settleBack() }
-            },
-            onCancel: { settleBack() }
-        ))
-        .onAppear {
-            Task { @MainActor in
-                // 等第一次排版完，知道大封面在哪再动
-                try? await Task.sleep(nanoseconds: 30_000_000)
-                if app.nowPlayingOpen { expand() } else { collapse() }
-            }
-        }
-        .onChange(of: app.nowPlayingOpen) { _, open in open ? expand() : collapse() }
+    func makeUIViewController(context: Context) -> PlayerStage {
+        PlayerStage(app: app, outerScheme: outerScheme, onClosed: onClosed)
     }
 
+    func updateUIViewController(_ vc: PlayerStage, context: Context) { vc.setOpen(open) }
+}
+
+final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
+    private let app: AppModel
+    private let outerStyle: UIUserInterfaceStyle
+    private let onClosed: () -> Void
+
+    private let dim = UIView()
+    /// 从播放条长到全屏的那块，圆角和裁剪都在它身上
+    private let card = UIView()
+    private let tint = GradientView()
+    private let art = UIImageView()
+    private let artShadow = UIImageView()
+    private var page: UIHostingController<AnyView>?
+    private var mini: UIHostingController<AnyView>?
+
+    private var wantOpen = true
+    private var started = false
+    private var moving = true
+    /// 每次展开 / 收起加一，过期的动画结束回调不处理
+    private var run = 0
+    private var link: CADisplayLink?
+
+    init(app: AppModel, outerScheme: ColorScheme, onClosed: @escaping () -> Void) {
+        self.app = app
+        outerStyle = outerScheme == .dark ? .dark : .light
+        self.onClosed = onClosed
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = .clear
+        dim.backgroundColor = .black
+        dim.alpha = 0
+        card.clipsToBounds = true
+        card.layer.cornerCurve = .continuous
+        art.contentMode = .scaleAspectFill
+        art.clipsToBounds = true
+        art.layer.cornerCurve = .continuous
+        art.layer.minificationFilter = .trilinear
+        artShadow.image = Self.shadowImage
+        art.isHidden = true
+        artShadow.isHidden = true
+        for v in [dim, card, artShadow, art] { view.addSubview(v) }
+        card.addSubview(tint)
+
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = self
+        view.addGestureRecognizer(pan)
+    }
+
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        start()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        start()
+    }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        // 上面盖着弹出页时也会走到这里，只在真的拆掉时清理
+        if view.window == nil { link?.invalidate(); link = nil }
+    }
+
+    // MARK: 搭界面
+
+    private var size: CGSize { view.bounds.size }
+
+    private func start() {
+        guard !started, let window = view.window, size.width > 0, size.height > 0 else { return }
+        started = true
+        let insets = window.safeAreaInsets
+
+        dim.frame = view.bounds
+        tint.frame = view.bounds
+        let pal = app.settings.coverTheme ? (PaletteCache.get(app.player.current?.coverUrl) ?? .default) : .default
+        tint.set(pal.colors[2], pal.colors[0])
+
+        let e = EdgeInsets(top: insets.top, leading: 0, bottom: insets.bottom, trailing: 0)
+        let p = host(AnyView(NowPlayingView(insets: e).environment(app)), frame: view.bounds)
+        p.overrideUserInterfaceStyle = .dark
+        page = p
+
+        let from = miniRect
+        let m = host(miniContent(artVisible: true), frame: CGRect(origin: .zero, size: from.size))
+        m.overrideUserInterfaceStyle = outerStyle
+        m.view.isUserInteractionEnabled = false
+        m.view.accessibilityElementsHidden = true
+        mini = m
+
+        placeMini()
+        p.view.layoutIfNeeded()
+        waitForCover(4)
+    }
+
+    private func host(_ root: AnyView, frame: CGRect) -> UIHostingController<AnyView> {
+        let h = UIHostingController(rootView: root)
+        // 位置在动，不让系统跟着改安全区、重新排版；需要的边距由我们传进去
+        h.safeAreaRegions = []
+        h.view.backgroundColor = .clear
+        h.view.frame = frame
+        addChild(h)
+        card.addSubview(h.view)
+        h.didMove(toParent: self)
+        return h
+    }
+
+    private func miniContent(artVisible: Bool) -> AnyView {
+        AnyView(MiniBarContent(artVisible: artVisible).frame(maxWidth: .infinity, maxHeight: .infinity).environment(app))
+    }
+
+    /// 第一次打开要等排版完才知道大封面在哪，最多等几帧
+    private func waitForCover(_ tries: Int) {
+        if tries > 0, app.transition.cover.width <= 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.016) { [weak self] in self?.waitForCover(tries - 1) }
+            return
+        }
+        wantOpen ? expand() : close()
+    }
+
+    // MARK: 位置
+
     /// 取不到播放条位置时（比如从桌面快捷菜单直接打开），从屏幕底部长出来
-    private func startRect(_ size: CGSize, _ i: EdgeInsets) -> CGRect {
+    private var miniRect: CGRect {
         let m = app.transition.mini
         // 测到的是内容的高度，播放条本身更高一些（iOS 26 为 48，以前的版本为 56）
         let h: CGFloat = if #available(iOS 26.0, *) { 48 } else { 56 }
         if m.width > 60, m.height > 20, m.maxY <= size.height + 1 {
             return m.height < h ? m.insetBy(dx: 0, dy: (m.height - h) / 2) : m
         }
-        return CGRect(x: 20, y: size.height - i.bottom - 110, width: size.width - 40, height: 50)
+        return CGRect(x: 20, y: size.height - 144, width: size.width - 40, height: 50)
     }
 
-    private func expand() {
-        moving = true
-        withAnimation(.spring(duration: 0.46, bounce: 0.0), completionCriteria: .logicallyComplete) {
-            progress = 1
-            dragY = 0
-        } completion: {
-            if app.nowPlayingOpen { moving = false }
-        }
+    private var miniRadius: CGFloat {
+        if #available(iOS 26.0, *) { return miniRect.height / 2 }
+        return 16
     }
-
-    private func collapse() {
-        moving = true
-        withAnimation(.spring(duration: 0.42, bounce: 0.0), completionCriteria: .logicallyComplete) {
-            progress = 0
-            dragY = 0
-        } completion: {
-            if !app.nowPlayingOpen { onClosed() }
-        }
-    }
-
-    private func settleBack() {
-        withAnimation(.spring(duration: 0.35, bounce: 0.1)) { dragY = 0 }
-    }
-}
-
-/// 下拉手势。iOS 18 起用 UIKit 的拖动手势：方向不是往下就根本不开始，左右翻页、滚动歌词不受影响。
-private struct PullDown: ViewModifier {
-    var canBegin: (CGPoint) -> Bool
-    var onMove: (CGFloat) -> Void
-    var onEnd: (CGFloat) -> Void
-    var onCancel: () -> Void
-
-    /// iOS 17 用：这次拖动是不是往下拉，nil 还没定
-    @State private var pulling: Bool?
-    @GestureState private var touching = false
-
-    func body(content: Content) -> some View {
-        if #available(iOS 18.0, *) {
-            content.gesture(PullDownPan(canBegin: canBegin, onMove: onMove, onEnd: onEnd, onCancel: onCancel))
-        } else {
-            content.simultaneousGesture(
-                DragGesture(minimumDistance: 8, coordinateSpace: .global)
-                    .onChanged { v in
-                        if pulling == nil {
-                            pulling = v.translation.height > abs(v.translation.width) * 1.2 && canBegin(v.startLocation)
-                        }
-                        if pulling == true { onMove(v.translation.height - 8) }
-                    }
-                    .onEnded { v in
-                        if pulling == true { onEnd(v.velocity.height) }
-                        pulling = nil
-                    }
-                    .updating($touching) { _, s, _ in s = true }
-            )
-            .onChange(of: touching) { _, on in
-                // 手势被系统中断时没有“松手”，这里把页面放回去
-                guard !on else { return }
-                Task { @MainActor in
-                    await Task.yield()
-                    if pulling == true { onCancel() }
-                    pulling = nil
-                }
-            }
-        }
-    }
-}
-
-@available(iOS 18.0, *)
-private struct PullDownPan: UIGestureRecognizerRepresentable {
-    var canBegin: (CGPoint) -> Bool
-    var onMove: (CGFloat) -> Void
-    var onEnd: (CGFloat) -> Void
-    var onCancel: () -> Void
-
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
-        var canBegin: (CGPoint) -> Bool = { _ in false }
-
-        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
-            guard let pan = g as? UIPanGestureRecognizer else { return false }
-            let v = pan.velocity(in: nil), t = pan.translation(in: nil), p = pan.location(in: nil)
-            return v.y > 0 && v.y > abs(v.x) * 1.2 && canBegin(CGPoint(x: p.x - t.x, y: p.y - t.y))
-        }
-
-        /// 翻页和滚动先等这边判断方向；不是往下拉会立刻让给它们
-        func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-            other.view is UIScrollView && other is UIPanGestureRecognizer
-        }
-    }
-
-    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
-
-    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
-        let g = UIPanGestureRecognizer()
-        g.maximumNumberOfTouches = 1
-        context.coordinator.canBegin = canBegin
-        g.delegate = context.coordinator
-        return g
-    }
-
-    func updateUIGestureRecognizer(_ g: UIPanGestureRecognizer, context: Context) {
-        context.coordinator.canBegin = canBegin
-    }
-
-    func handleUIGestureRecognizerAction(_ g: UIPanGestureRecognizer, context: Context) {
-        switch g.state {
-        case .began, .changed: onMove(g.translation(in: nil).y)
-        case .ended: onEnd(g.velocity(in: nil).y)
-        case .cancelled, .failed: onCancel()
-        default: break
-        }
-    }
-}
-
-/// 动画的每一帧：一块圆角区域从播放条长到全屏，里面是播放页；播放条的内容淡出，封面单独飞过去。
-private struct PlayerCard: View, Animatable {
-    @Environment(AppModel.self) private var app
-    var progress: Double
-    var dragY: CGFloat
-    var size: CGSize
-    var insets: EdgeInsets
-    var moving: Bool
-    var mini: CGRect
-    var miniArt: CGRect
-    var outerScheme: ColorScheme
-
-    var animatableData: AnimatablePair<Double, CGFloat> {
-        get { AnimatablePair(progress, dragY) }
-        set { progress = newValue.first; dragY = newValue.second }
-    }
-
-    private func mix(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * progress }
-    private func mix(_ a: CGRect, _ b: CGRect) -> CGRect {
-        CGRect(x: mix(a.minX, b.minX), y: mix(a.minY, b.minY), width: mix(a.width, b.width), height: mix(a.height, b.height))
-    }
-    private func ramp(_ from: Double, _ to: Double) -> Double { min(1, max(0, (progress - from) / (to - from))) }
 
     /// 手机屏幕的圆角半径，按刘海 / 灵动岛的高度对应；和它一致时全屏那一下看不到边
     private var screenRadius: CGFloat {
-        switch insets.top {
+        switch view.window?.safeAreaInsets.top ?? 0 {
         case 60...: return 62
         case 59...: return 55
         case 47...: return 47
@@ -214,79 +192,226 @@ private struct PlayerCard: View, Animatable {
         }
     }
 
-    var body: some View {
-        let song = app.player.current
-        let rect = mix(mini, CGRect(x: 0, y: dragY, width: size.width, height: size.height))
-        let still = !moving && dragY == 0
-        let barRadius: CGFloat = if #available(iOS 26.0, *) { mini.height / 2 } else { 16 }
-        let radius = still ? 0 : mix(barRadius, max(screenRadius, dragY > 0 ? 20 : 0))
-        let big = app.transition.cover
-        // 停在歌词页时没有大封面，小封面跟着播放条一起淡出
-        let flying = moving && !app.transition.onLyrics && big.width > 0 && miniArt.width > 0
+    private func placeMini() {
+        let r = miniRect
+        card.frame = r
+        card.layer.cornerRadius = miniRadius
+        page?.view.center = CGPoint(x: r.width / 2, y: size.height / 2)
+        page?.view.alpha = 0
+        tint.center = CGPoint(x: r.width / 2, y: size.height / 2)
+        tint.alpha = 0
+        dim.alpha = 0
+    }
 
-        ZStack(alignment: .topLeading) {
-            Color.black.opacity(0.45 * progress * (1 - min(1, dragY / size.height)))
+    private func placeFull() {
+        card.frame = view.bounds
+        card.layer.cornerRadius = screenRadius
+        page?.view.center = CGPoint(x: size.width / 2, y: size.height / 2)
+        tint.center = CGPoint(x: size.width / 2, y: size.height / 2)
+        dim.alpha = 0.45
+    }
 
-            ZStack(alignment: .topLeading) {
-                cardColor(song).opacity(ramp(0, 0.12))
+    private func placeArt(_ r: CGRect, radius: CGFloat, shadow: CGFloat) {
+        art.frame = r
+        art.layer.cornerRadius = radius
+        let pad = Self.shadowPad / Self.shadowSide * r.width
+        artShadow.frame = r.insetBy(dx: -pad, dy: -pad).offsetBy(dx: 0, dy: 12 * r.width / Self.shadowSide)
+        artShadow.alpha = shadow
+    }
 
-                NowPlayingView(insets: insets, hideCover: flying)
-                    .frame(width: size.width, height: size.height)
-                    .opacity(ramp(0.12, 0.6))
-                    .offset(x: rect.midX - size.width / 2, y: rect.minY)
-                    .allowsHitTesting(progress > 0.95)
-
-                if progress < 0.3 {
-                    MiniBarContent(artVisible: !flying)
-                        .frame(width: mini.width, height: mini.height)
-                        .offset(x: rect.minX, y: rect.minY)
-                        .opacity(1 - ramp(0, 0.22))
-                        .environment(\.colorScheme, outerScheme)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-
-                if flying {
-                    let r = mix(miniArt, big.offsetBy(dx: 0, dy: dragY))
-                    FlyingCover(url: song?.coverUrl)
-                        .frame(width: r.width, height: r.height)
-                        .clipShape(RoundedRectangle(cornerRadius: mix(8, 14), style: .continuous))
-                        .shadow(color: .black.opacity(0.35 * progress), radius: 24 * progress, y: 12 * progress)
-                        .offset(x: r.minX, y: r.minY)
-                        .allowsHitTesting(false)
-                }
-            }
-            .frame(width: size.width, height: size.height, alignment: .topLeading)
-            .clipShape(CardShape(rect: rect, radius: radius))
+    /// 换上飞行的封面。停在歌词页、没有图时不飞，跟着播放条一起淡出淡入
+    private func beginFlight(at r: CGRect, radius: CGFloat, shadow: CGFloat) {
+        let t = app.transition
+        let img = ImageLoader.shared.anyCached(app.player.current?.coverUrl)
+        guard !t.onLyrics, t.cover.width > 0, t.miniArt.width > 0, let img else {
+            endFlight()
+            mini?.rootView = miniContent(artVisible: true)
+            return
         }
-        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        // 展开到一半就收起（或反过来）时封面已经在路上，接着飞，不重新摆位置
+        if art.isHidden {
+            art.image = img
+            UIView.performWithoutAnimation { placeArt(r, radius: radius, shadow: shadow) }
+            art.isHidden = false
+            artShadow.isHidden = false
+        }
+        t.flying = true
+        mini?.rootView = miniContent(artVisible: false)
     }
 
-    private func cardColor(_ song: Song?) -> some View {
-        let pal = app.settings.coverTheme ? (PaletteCache.get(song?.coverUrl) ?? .default) : .default
-        return LinearGradient(colors: [pal.colors[2], pal.colors[0]], startPoint: .top, endPoint: .bottom).overlay(Color.black.opacity(0.28))
+    private func endFlight() {
+        app.transition.flying = false
+        art.isHidden = true
+        artShadow.isHidden = true
     }
-}
 
-/// 每帧直接给出位置和圆角的裁剪形状。静止时圆角为 0，等于不裁。
-private struct CardShape: Shape {
-    var rect: CGRect
-    var radius: CGFloat
-    func path(in _: CGRect) -> Path {
-        radius <= 0 ? Path(rect) : Path(roundedRect: rect, cornerRadius: min(radius, rect.height / 2), style: .continuous)
+    // MARK: 展开和收起
+
+    func setOpen(_ open: Bool) {
+        guard open != wantOpen else { return }
+        wantOpen = open
+        guard started, page != nil else { return }
+        open ? expand() : close()
     }
-}
 
-/// 飞行中的封面：只用已经在内存里的图，动画中不加载。
-private struct FlyingCover: View {
-    var url: String?
-    var body: some View {
-        Color(white: 0.35).overlay {
-            if let img = ImageLoader.shared.anyCached(url) {
-                Image(uiImage: img).resizable().scaledToFill()
-            } else {
-                Image(systemName: "music.note").foregroundStyle(.white.opacity(0.5))
+    private func expand() {
+        run += 1
+        let id = run
+        moving = true
+        keepHighRate(true)
+        card.isUserInteractionEnabled = true
+        beginFlight(at: app.transition.miniArt, radius: 8, shadow: 0)
+
+        let flying = !art.isHidden
+        UIView.animate(springDuration: 0.46, bounce: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.placeFull()
+            if flying { self.placeArt(self.app.transition.cover, radius: 14, shadow: 1) }
+        } completion: { _ in
+            guard id == self.run else { return }
+            self.moving = false
+            self.keepHighRate(false)
+            self.card.layer.cornerRadius = 0
+            // 先让页面里的大封面显示出来，再拿掉飞过来的那张，中间不会空一帧
+            self.app.transition.flying = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
+                if id == self.run { self.endFlight() }
             }
+        }
+        fade(tint, 1, 0.08, 0)
+        fade(mini?.view, 0, 0.12, 0)
+        fade(page?.view, 1, 0.2, 0.05)
+    }
+
+    private func close() {
+        run += 1
+        let id = run
+        moving = true
+        keepHighRate(true)
+        card.isUserInteractionEnabled = false
+        if card.layer.cornerRadius == 0 { card.layer.cornerRadius = screenRadius }
+        beginFlight(at: app.transition.cover.offsetBy(dx: 0, dy: card.frame.minY), radius: 14, shadow: 1)
+
+        let flying = !art.isHidden
+        UIView.animate(springDuration: 0.42, bounce: 0, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            let r = self.miniRect
+            self.card.frame = r
+            self.card.layer.cornerRadius = self.miniRadius
+            self.page?.view.center = CGPoint(x: r.width / 2, y: self.size.height / 2)
+            self.tint.center = CGPoint(x: r.width / 2, y: self.size.height / 2)
+            self.dim.alpha = 0
+            if flying { self.placeArt(self.app.transition.miniArt, radius: 8, shadow: 0) }
+        } completion: { _ in
+            guard id == self.run else { return }
+            self.keepHighRate(false)
+            self.onClosed()
+            self.app.transition.flying = false
+        }
+        fade(page?.view, 0, 0.18, 0.04)
+        fade(mini?.view, 1, 0.16, 0.2)
+        fade(tint, 0, 0.16, 0.22)
+    }
+
+    private func fade(_ v: UIView?, _ alpha: CGFloat, _ duration: Double, _ delay: Double) {
+        UIView.animate(withDuration: duration, delay: delay, options: [.allowUserInteraction, .beginFromCurrentState, .curveEaseInOut]) {
+            v?.alpha = alpha
+        }
+    }
+
+    // MARK: 下拉
+
+    @objc private func panned(_ g: UIPanGestureRecognizer) {
+        switch g.state {
+        case .began:
+            card.layer.cornerRadius = max(screenRadius, 20)
+            follow(g.translation(in: view).y)
+        case .changed:
+            follow(g.translation(in: view).y)
+        case .ended:
+            if card.frame.minY > 170 || g.velocity(in: view).y > 900 { app.nowPlayingOpen = false } else { settleBack() }
+        case .cancelled, .failed:
+            settleBack()
+        default: break
+        }
+    }
+
+    private func follow(_ y: CGFloat) {
+        guard !moving else { return }
+        card.frame.origin.y = max(0, y)
+        dim.alpha = 0.45 * (1 - min(1, card.frame.minY / size.height))
+    }
+
+    private func settleBack() {
+        guard !moving else { return }
+        let id = run
+        UIView.animate(springDuration: 0.35, bounce: 0.05, options: [.allowUserInteraction, .beginFromCurrentState]) {
+            self.card.frame.origin.y = 0
+            self.dim.alpha = 0.45
+        } completion: { done in
+            if done, id == self.run, self.card.frame.minY == 0 { self.card.layer.cornerRadius = 0 }
+        }
+    }
+
+    /// 只有明确往下拉才开始，左右翻页、滚动歌词不受影响
+    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+        guard let pan = g as? UIPanGestureRecognizer, !moving, wantOpen else { return false }
+        let v = pan.velocity(in: view), t = pan.translation(in: view), p = pan.location(in: view)
+        guard v.y > 0, v.y > abs(v.x) * 1.2 else { return false }
+        return !(app.transition.onLyrics && app.transition.pager.contains(CGPoint(x: p.x - t.x, y: p.y - t.y)))
+    }
+
+    /// 翻页和滚动先等这边判断方向；不是往下拉会立刻让给它们
+    func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        other.view is UIScrollView && other is UIPanGestureRecognizer
+    }
+
+    // MARK: 杂项
+
+    /// 动画期间让 ProMotion 屏幕保持高刷新率
+    private func keepHighRate(_ on: Bool) {
+        link?.invalidate()
+        link = nil
+        guard on else { return }
+        let l = CADisplayLink(target: LinkTarget(), selector: #selector(LinkTarget.tick))
+        l.preferredFrameRateRange = CAFrameRateRange(minimum: 80, maximum: 120, preferred: 120)
+        l.add(to: .main, forMode: .common)
+        link = l
+    }
+
+    private final class LinkTarget: NSObject {
+        @objc func tick() {}
+    }
+
+    /// 封面的影子预先画成一张图，动画里只缩放它，不用每帧重算模糊
+    private static let shadowSide: CGFloat = 354
+    private static let shadowPad: CGFloat = 60
+    private static let shadowImage: UIImage = {
+        let full = shadowSide + shadowPad * 2
+        let f = UIGraphicsImageRendererFormat()
+        f.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: full, height: full), format: f).image { c in
+            let r = CGRect(x: shadowPad, y: shadowPad, width: shadowSide, height: shadowSide)
+            c.cgContext.setShadow(offset: .zero, blur: 48, color: UIColor.black.withAlphaComponent(0.35).cgColor)
+            UIColor.black.setFill()
+            let path = UIBezierPath(roundedRect: r, cornerRadius: 14)
+            path.fill()
+            // 封面盖着的地方挖空，免得圆角边上透出黑边
+            c.cgContext.setShadow(offset: .zero, blur: 0, color: nil)
+            c.cgContext.setBlendMode(.clear)
+            UIBezierPath(roundedRect: r.insetBy(dx: 1, dy: 1), cornerRadius: 13).fill()
+        }
+    }()
+}
+
+/// 卡片底色：和播放页背景同色的渐变，播放页淡入之前先垫着
+private final class GradientView: UIView {
+    override class var layerClass: AnyClass { CAGradientLayer.self }
+
+    func set(_ top: Color, _ bottom: Color) {
+        (layer as? CAGradientLayer)?.colors = [top, bottom].map { c -> CGColor in
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            UIColor(c).getRed(&r, green: &g, blue: &b, alpha: &a)
+            // 播放页背景上压了一层 28% 的黑
+            return UIColor(red: r * 0.72, green: g * 0.72, blue: b * 0.72, alpha: 1).cgColor
         }
     }
 }

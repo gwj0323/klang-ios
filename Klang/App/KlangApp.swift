@@ -32,7 +32,9 @@ struct RootView: View {
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: app.toast)
         // 播放页放在一层透明的全屏页里，系统自带的出现、消失动画都关掉，展开和收起由 PlayerContainer 自己画
         .fullScreenCover(isPresented: Binding(get: { app.transition.shown }, set: { if !$0 { setShown(false) } })) {
-            PlayerContainer(outerScheme: scheme) { setShown(false) }
+            PlayerContainer(app: app, open: app.nowPlayingOpen, outerScheme: scheme) { setShown(false) }
+                .ignoresSafeArea()
+                .preferredColorScheme(.dark)
                 .presentationBackground(.clear)
         }
         .onChange(of: app.nowPlayingOpen) { _, open in if open { setShown(true) } }
