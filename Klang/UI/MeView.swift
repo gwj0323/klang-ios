@@ -113,7 +113,7 @@ struct MeView: View {
 
     var body: some View {
         let cloud = app.cloudPlaylists
-        let likedCloud = cloud.first { $0.isLiked && $0.source == .netease } ?? cloud.first { $0.isLiked }
+        let likedCloud = app.likedPlaylist
         let favorites = app.playlists.favorites
         let favCount = favorites?.songs.count ?? 0
         ScrollView {
@@ -135,7 +135,7 @@ struct MeView: View {
                         app.tab = .library
                     }
                     divider
-                    row("本地音乐", "music.note.house", Color(red: 0.19, green: 0.64, blue: 0.42), value: count(app.localSongs.count, "首")) {
+                    row("本地音乐", "music.note.house", Color(red: 0.19, green: 0.64, blue: 0.42), value: count(app.librarySongs.count, "首")) {
                         app.settings.libraryDefaultView = LibraryTab.songs.rawValue
                         app.tab = .library
                     }

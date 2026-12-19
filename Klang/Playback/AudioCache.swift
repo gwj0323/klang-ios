@@ -37,6 +37,16 @@ enum AudioCache {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     }
 
+    /// 启动时调用：删掉上次没来得及清的半截文件，再按上限清一遍。
+    static func cleanUp(before launched: Date) {
+        let items = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for u in items where u.pathExtension == "part" {
+            let at = (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if at < launched { try? FileManager.default.removeItem(at: u) }
+        }
+        trim()
+    }
+
     /// 超出上限时从最久没用的开始删，正在写的 .part 不动。
     static func trim(keeping keep: URL? = nil) {
         let limit = Int64(limitMB) * 1024 * 1024
@@ -97,7 +107,8 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         self.remote = remote
         self.headers = headers
         self.key = key
-        partURL = AudioCache.dir.appendingPathComponent(AudioCache.name(key) + ".part")
+        // 文件名各不相同：同一首重新加载时，旧的收尾不会误删新的
+        partURL = AudioCache.dir.appendingPathComponent(UUID().uuidString + ".part")
         super.init()
         let pathExt = remote.pathExtension.lowercased()
         if ["mp3", "m4a", "flac", "mp4", "m4s", "aac", "ogg"].contains(pathExt) { ext = pathExt == "m4s" ? "mp4" : pathExt }
@@ -148,7 +159,7 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
             session.invalidateAndCancel()
             try? writer?.close()
             try? reader?.close()
-            if !finished { try? FileManager.default.removeItem(at: partURL) }
+            try? FileManager.default.removeItem(at: partURL)
             pending.forEach { if !$0.isFinished { $0.finishLoading(with: URLError(.cancelled)) } }
             pending.removeAll()
         }
@@ -317,20 +328,15 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
             finished = true
             try? writer?.close()
             writer = nil
-            // 下完：改成正式文件名，之后同一首直接放本地
+            // 下完：改成正式文件名，之后同一首直接放本地。
+            // 是改名不是复制：已打开的读句柄照样能用，也不会多占一份空间
             let final = AudioCache.dir.appendingPathComponent(AudioCache.name(key) + "." + ext)
             try? FileManager.default.removeItem(at: final)
-            if (try? FileManager.default.copyItem(at: partURL, to: final)) != nil {
+            if (try? FileManager.default.moveItem(at: partURL, to: final)) != nil {
                 AudioCache.trim(keeping: final)
             }
         }
         process()
-        if finished {
-            // 读的句柄还开着，复制完再删半截文件
-            DispatchQueue.global().asyncAfter(deadline: .now() + 600) { [partURL] in
-                try? FileManager.default.removeItem(at: partURL)
-            }
-        }
     }
 
     /// 由 MIME 类型（取不到时看扩展名）得出系统认的类型标识和存盘扩展名。

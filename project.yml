@@ -4,11 +4,13 @@ options:
   deploymentTarget:
     iOS: "17.0"
   createIntermediateGroups: true
+  # 界面只有中文；Siri 短语和系统自带的按钮文字也按中文来
+  developmentLanguage: zh-Hans
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2.11"
-    CURRENT_PROJECT_VERSION: "14"
+    MARKETING_VERSION: "0.2.12"
+    CURRENT_PROJECT_VERSION: "15"
 targets:
   Klang:
     type: application
@@ -21,7 +23,23 @@ targets:
         CFBundleDisplayName: Klang
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDevelopmentRegion: zh-Hans
+        CFBundleLocalizations: [zh-Hans]
         UILaunchScreen: {}
+        # 长按桌面图标的快捷菜单
+        UIApplicationShortcutItems:
+          - UIApplicationShortcutItemType: resume
+            UIApplicationShortcutItemTitle: 继续播放
+            UIApplicationShortcutItemIconSymbolName: play.fill
+          - UIApplicationShortcutItemType: liked
+            UIApplicationShortcutItemTitle: 我喜欢
+            UIApplicationShortcutItemIconSymbolName: heart
+          - UIApplicationShortcutItemType: fm
+            UIApplicationShortcutItemTitle: 私人 FM
+            UIApplicationShortcutItemIconSymbolName: dot.radiowaves.left.and.right
+          - UIApplicationShortcutItemType: search
+            UIApplicationShortcutItemTitle: 搜索
+            UIApplicationShortcutItemIconSymbolName: magnifyingglass
         UIBackgroundModes: [audio]
         UIApplicationSupportsIndirectInputEvents: true
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]

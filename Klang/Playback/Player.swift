@@ -33,7 +33,12 @@ final class Player {
     var fmActive = false
 
     var current: Song? { queue.indices.contains(index) ? queue[index] : nil }
-    var hasNext: Bool { nextIndex(manual: true) != nil }
+    /// 私人 FM 没有尽头：后面的歌还没取回来时也能点下一首
+    var hasNext: Bool { fmActive || nextIndex(manual: true) != nil }
+    /// 正在用的外接输出（AirPods、HomePod、电视等）的名字；用手机扬声器时为空
+    private(set) var outputName: String?
+    /// 队列已经放到头、在等补歌：歌一到就接着放
+    @ObservationIgnored private var waitingForMore = false
 
     /// 由 AppModel 注入：把云端歌曲解析成真实地址
     @ObservationIgnored var resolver: ((Song) async -> ResolvedStream?)?
@@ -79,7 +84,10 @@ final class Player {
         player.automaticallyWaitsToMinimizeStalling = true
         // 只有排了下一首时才自动往下走；否则放完停在原地，由 trackEnded 决定
         player.actionAtItemEnd = .pause
+        // 隔空播放时始终由手机解码再传声音：把地址交给电视的话，它不认缓存用的自定义地址，也没有音效
+        player.allowsExternalPlayback = false
         configureSession()
+        updateOutput()
         observePlayer()
         setupRemoteCommands()
         restoreState()
@@ -90,7 +98,12 @@ final class Player {
     func configureSession() {
         let s = AVAudioSession.sharedInstance()
         let mix = Settings.shared.mixWithOthers
-        try? s.setCategory(.playback, mode: .default, options: mix ? [.mixWithOthers] : [])
+        if mix {
+            try? s.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+        } else {
+            // longFormAudio：隔空播放按“音乐”App 的方式走，选 HomePod 后系统提示音不跟着过去
+            do { try s.setCategory(.playback, mode: .default, policy: .longFormAudio) } catch { try? s.setCategory(.playback, mode: .default) }
+        }
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: s, queue: .main) { [weak self] n in
             MainActor.assumeIsolated { self?.handleInterruption(n) }
         }
@@ -110,9 +123,16 @@ final class Player {
 
     /// 拔出耳机 / 蓝牙断开时暂停，避免外放。
     private func handleRouteChange(_ n: Notification) {
+        updateOutput()
         guard let raw = n.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
               let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
         if reason == .oldDeviceUnavailable && Settings.shared.pauseOnNoisy { pause() }
+    }
+
+    private func updateOutput() {
+        let out = AVAudioSession.sharedInstance().currentRoute.outputs.first
+        let builtIn = out == nil || out?.portType == .builtInSpeaker || out?.portType == .builtInReceiver
+        outputName = builtIn ? nil : out?.portName
     }
 
     private func observePlayer() {
@@ -251,14 +271,14 @@ final class Player {
 
     // MARK: 队列操作
 
-    func play(_ songs: [Song], startAt: Int = 0) {
+    func play(_ songs: [Song], startAt: Int = 0, fm: Bool = false) {
         // 无版权的歌也放进队列：打开自动换源时会去别的平台找，找不到再跳过
         let list = Settings.shared.autoSwitchSource ? songs : songs.filter { !$0.unavailable }
         guard !list.isEmpty else { errorMessage = "没有可播放的歌曲"; return }
         let target = songs.indices.contains(startAt) ? songs[startAt] : list[0]
         queue = list
         let i = list.firstIndex(where: { $0.key == target.key }) ?? 0
-        fmActive = false
+        fmActive = fm
         rebuildOrder(keeping: i)
         load(index: i, autoplay: true)
     }
@@ -287,6 +307,7 @@ final class Player {
         queue.append(contentsOf: fresh)
         order.append(contentsOf: (queue.count - fresh.count)..<queue.count)
         saveState()
+        if waitingForMore, !fresh.isEmpty, let n = nextIndex(manual: true) { load(index: n, autoplay: true) }
     }
 
     /// 在当前歌后面追加（自动续播、私人 FM 用），不打断播放。
@@ -354,6 +375,7 @@ final class Player {
 
     func pause() {
         wantPlay = false
+        waitingForMore = false
         if Settings.shared.fadePlayPause && isPlaying {
             fade(to: 0) { [weak self] in self?.player.pause() }
         } else {
@@ -378,7 +400,10 @@ final class Player {
     }
 
     func next() {
-        guard let n = nextIndex(manual: true) else { return }
+        guard let n = nextIndex(manual: true) else {
+            if fmActive, let cur = current { waitingForMore = true; onNearEnd?(cur) }
+            return
+        }
         load(index: n, autoplay: true)
     }
 
@@ -443,6 +468,9 @@ final class Player {
         durationMs = queue[i].durationMs
         let song = queue[i]
         onSongChange?(previous, song, listened)
+        waitingForMore = false
+        // 快到队尾就让外部补歌。放在这里，手动切歌、点队列里的歌、自然放完都会走到
+        if (order.count - 1 - (order.firstIndex(of: i) ?? 0)) < (fmActive ? 2 : 1) { onNearEnd?(song) }
         wantPlay = autoplay
         artwork = nil
         qualityTag = nil
@@ -556,9 +584,9 @@ final class Player {
             wantPlay = false
             player.pause()
             seek(to: 0)
+            // 放到头了还没补上（比如刚才断网）：再要一次，歌到了接着放
+            if let cur = current { waitingForMore = true; onNearEnd?(cur) }
         }
-        // 快到队尾：让外部补歌（自动续播 / 私人 FM）
-        if let cur = current, (order.firstIndex(of: index) ?? 0) >= order.count - 2 { onNearEnd?(cur) }
     }
 
     /// 地址过期等情况：重新解析当前歌并接着播。
@@ -625,12 +653,13 @@ final class Player {
         var positionMs: Int64
         var shuffle: Bool
         var repeatMode: RepeatMode
+        var fm: Bool?
     }
 
     func saveState() {
         lastSave = CACurrentMediaTime()
         let pos = player.currentItem == nil ? pendingResume : positionMs
-        let st = SavedState(queue: queue, index: index, positionMs: pos, shuffle: shuffle, repeatMode: repeatMode)
+        let st = SavedState(queue: queue, index: index, positionMs: pos, shuffle: shuffle, repeatMode: repeatMode, fm: fmActive)
         let url = stateFile
         Task.detached(priority: .utility) {
             if let d = try? JSONEncoder().encode(st) { try? d.write(to: url, options: .atomic) }
@@ -645,6 +674,7 @@ final class Player {
         index = st.index
         shuffle = st.shuffle
         repeatMode = st.repeatMode
+        fmActive = st.fm ?? false
         durationMs = queue[index].durationMs
         rebuildOrder(keeping: index)
         pendingResume = st.positionMs

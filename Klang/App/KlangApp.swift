@@ -2,7 +2,8 @@ import SwiftUI
 
 @main
 struct KlangApp: App {
-    @State private var app = AppModel()
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var delegate
+    @State private var app = AppModel.shared
 
     var body: some Scene {
         WindowGroup {

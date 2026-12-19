@@ -30,6 +30,13 @@ enum LyricsState: Equatable {
 @MainActor
 @Observable
 final class AppModel {
+    /// 界面、Siri / 快捷指令和桌面快捷菜单共用同一份
+    static let shared = AppModel()
+
+    @ObservationIgnored private var accountsLoaded = false
+    /// 正在补歌，避免同时补两次
+    @ObservationIgnored private var fillingQueue = false
+
     let settings = Settings.shared
     let player = Player()
     let playlists = PlaylistStore()
@@ -96,6 +103,8 @@ final class AppModel {
             guard let self else { return }
             Task { _ = await self.lyricsRepo.load(song, allowOnline: true) }
         }
+        let launched = Date()
+        Task.detached(priority: .utility) { AudioCache.cleanUp(before: launched) }
         Task { await bootstrap() }
         startLyricTitleLoop()
     }
@@ -104,7 +113,8 @@ final class AppModel {
         neteaseAccount = await netease.account
         qqAccount = await qq.account
         biliAccount = await bili.account
-        recent = await history.recentSongs()
+        accountsLoaded = true
+        recent =await history.recentSongs()
         localSongs = await library.cached()
         if let s = player.current { loadLyrics(s) }
         refreshHome()
@@ -280,10 +290,20 @@ final class AppModel {
 
     /// 队列快播完：私人 FM 补歌，或按设置自动续播相似歌曲。
     private func continuePlaying(after song: Song) {
+        guard !fillingQueue else { return }
+        fillingQueue = true
         Task {
+            defer { fillingQueue = false }
             if player.fmActive {
-                let more = await netease.personalFm()
-                player.append(more)
+                // 每次只给三首，偶尔全是放过的：多要几次，直到有新歌
+                for _ in 0..<4 {
+                    let more = await netease.personalFm()
+                    guard player.fmActive else { return }
+                    let have = Set(player.queue.map(\.key))
+                    let fresh = more.filter { !have.contains($0.key) }
+                    if !fresh.isEmpty { player.append(fresh); return }
+                    try? await Task.sleep(nanoseconds: 800_000_000)
+                }
                 return
             }
             guard settings.autoContinue, !song.isLocal, player.repeatMode == .off else { return }
@@ -298,17 +318,70 @@ final class AppModel {
                 more = await bili.related(song.id)
             case .local: break
             }
+            // 等的时候换了别的队列，就不往里加了
+            guard !player.fmActive, player.queue.contains(where: { $0.key == song.key }) else { return }
             let have = Set(player.queue.map(\.key))
             player.append(Array(more.filter { !$0.unavailable && !have.contains($0.key) }.shuffled().prefix(15)))
         }
     }
 
     func startPersonalFm() {
-        Task {
-            let songs = await netease.personalFm()
-            guard !songs.isEmpty else { showToast("私人 FM 暂时没有内容"); return }
-            player.play(songs)
-            player.fmActive = true
+        Task { if !(await playFm()) { showToast("私人 FM 暂时没有内容") } }
+    }
+
+    func playFm() async -> Bool {
+        let songs = await netease.personalFm()
+        guard !songs.isEmpty else { return false }
+        player.play(songs, fm: true)
+        return true
+    }
+
+    /// “我喜欢”对应的云端歌单，优先网易云。
+    var likedPlaylist: CloudPlaylist? {
+        cloudPlaylists.first { $0.isLiked && $0.source == .netease } ?? cloudPlaylists.first { $0.isLiked }
+    }
+
+    /// 播放“我喜欢”：有云端的放云端，否则放本地收藏。刚启动时会等登录状态和歌单读出来。
+    func playLiked() async -> Bool {
+        for _ in 0..<50 where !accountsLoaded { try? await Task.sleep(nanoseconds: 100_000_000) }
+        if neteaseAccount != nil || qqAccount != nil {
+            for _ in 0..<80 where likedPlaylist == nil { try? await Task.sleep(nanoseconds: 100_000_000) }
+        }
+        var songs: [Song] = []
+        if let p = likedPlaylist {
+            let key = playlistKey(p)
+            // 先用本机存的列表，马上能放；同时在后台更新
+            songs = playlistPages[key]?.value ?? []
+            if songs.isEmpty, let cached: [Song] = await listCache.get(key) { songs = cached }
+            if songs.isEmpty { songs = (try? await tracks(of: p)) ?? [] }
+            openPlaylist(p, force: true)
+        }
+        if songs.isEmpty { songs = playlists.favorites?.songs ?? [] }
+        guard !songs.isEmpty else { return false }
+        if player.shuffle { player.shuffleAll(songs) } else { player.play(songs) }
+        return true
+    }
+
+    /// 接着放上次的歌。没有可放的返回 false。
+    func resumeLast() -> Bool {
+        guard player.current != nil else { return false }
+        if !player.isPlaying { player.resume() }
+        return true
+    }
+
+    /// 长按桌面图标的快捷菜单（type 写在 project.yml 的 UIApplicationShortcutItems 里）。
+    func performQuickAction(_ type: String) {
+        switch type {
+        case "resume":
+            if resumeLast() { nowPlayingOpen = true } else { showToast("还没有播放过歌曲") }
+        case "liked":
+            Task { if !(await playLiked()) { showToast("还没有喜欢的歌曲") } }
+        case "fm":
+            Task { if !(await playFm()) { showToast(neteaseAccount == nil ? "登录网易云音乐后可用" : "私人 FM 暂时没有内容") } }
+        case "search":
+            nowPlayingOpen = false
+            tab = .search
+        default: break
         }
     }
 
@@ -525,18 +598,21 @@ final class AppModel {
             let cached: [Song]? = await listCache.get(key)
             if let cached { playlistPages[key] = .done(cached) } else { playlistPages[key] = .loading }
             do {
-                let songs: [Song]
-                switch p.source {
-                case .netease: songs = try await netease.playlistTracks(p.id)
-                case .qq: songs = try await qq.playlistTracks(p.id)
-                case .bili: songs = try await bili.playlistTracks(p.id)
-                case .local: songs = []
-                }
+                let songs = try await tracks(of: p)
                 playlistPages[key] = .done(songs)
                 await listCache.put(key, songs)
             } catch {
                 if cached == nil { playlistPages[key] = .failed(error.localizedDescription) }
             }
+        }
+    }
+
+    private func tracks(of p: CloudPlaylist) async throws -> [Song] {
+        switch p.source {
+        case .netease: return try await netease.playlistTracks(p.id)
+        case .qq: return try await qq.playlistTracks(p.id)
+        case .bili: return try await bili.playlistTracks(p.id)
+        case .local: return []
         }
     }
 
@@ -599,6 +675,16 @@ final class AppModel {
     }
 
     // MARK: 本地音乐
+
+    /// 曲库里的歌：下载的（新下的在前）+ 导入的本地文件
+    var librarySongs: [Song] {
+        downloads.items.sorted { $0.atMs > $1.atMs }.map(\.song) + localSongs
+    }
+
+    /// 从曲库删除：本地文件删文件，下载的删下载
+    func deleteFromLibrary(_ song: Song) {
+        if song.isLocal { deleteLocal(song) } else { downloads.delete(song.key) }
+    }
 
     func rescanLibrary() {
         guard !scanning else { return }

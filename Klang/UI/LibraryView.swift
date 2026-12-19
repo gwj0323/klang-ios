@@ -83,7 +83,7 @@ struct LibraryView: View {
             List {
                 Group {
                     tabs
-                    if app.localSongs.isEmpty { emptyLocal } else { songsContent }
+                    if app.librarySongs.isEmpty { emptyLocal } else { songsContent }
                 }
                 .listRowInsets(EdgeInsets())
             }
@@ -94,7 +94,7 @@ struct LibraryView: View {
                     tabs
                     if tab == .playlists {
                         playlistsContent
-                    } else if app.localSongs.isEmpty {
+                    } else if app.librarySongs.isEmpty {
                         emptyLocal
                     } else if tab == .albums {
                         albumsContent
@@ -202,8 +202,8 @@ struct LibraryView: View {
 
     private var filtered: [Song] {
         let kw = keyword
-        guard !kw.isEmpty else { return app.localSongs }
-        return app.localSongs.filter {
+        guard !kw.isEmpty else { return app.librarySongs }
+        return app.librarySongs.filter {
             $0.title.localizedCaseInsensitiveContains(kw) || $0.artist.localizedCaseInsensitiveContains(kw) || $0.album.localizedCaseInsensitiveContains(kw)
         }
     }
@@ -238,7 +238,7 @@ struct LibraryView: View {
         ForEach(Array(list.enumerated()), id: \.element.key) { i, s in
             SongRow(song: s, showSource: false) { app.play(list, i) }
                 .swipeActions {
-                    Button(role: .destructive) { app.deleteLocal(s) } label: { Label("删除", systemImage: "trash") }
+                    Button(role: .destructive) { app.deleteFromLibrary(s) } label: { Label("删除", systemImage: "trash") }
                 }
         }
     }
@@ -284,6 +284,7 @@ struct LibraryView: View {
         let folders = tab == .folders
         let list = groups { s in
             guard folders else { return s.artist.isBlank ? "未知歌手" : s.artist }
+            if !s.isLocal { return "已下载" }
             let d = ((s.localPath ?? "") as NSString).deletingLastPathComponent
             return d.isEmpty ? "Klang" : d
         }
@@ -315,7 +316,7 @@ struct LibraryView: View {
         VStack(spacing: 12) {
             Image(systemName: "music.note.house").font(.system(size: 44)).foregroundStyle(.secondary)
             Text("还没有本地音乐").font(.headline)
-            Text("点右上角的 + 导入，或在“文件”App 中把音乐放进 Klang 文件夹。")
+            Text("下载的歌曲会显示在这里。也可以点右上角的 + 导入，或在“文件”App 中把音乐放进 Klang 文件夹。")
                 .font(.subheadline).foregroundStyle(.secondary).multilineTextAlignment(.center)
             Button("导入音乐") { importFolder = false; importing = true }.buttonStyle(.borderedProminent)
             if app.scanning { ProgressView() }

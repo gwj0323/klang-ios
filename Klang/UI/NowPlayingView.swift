@@ -1,3 +1,4 @@
+import AVKit
 import SwiftUI
 
 /// 沉浸式播放页：随封面变色的流动背景；封面页 / 歌词页左右切换；歌名、进度条、控制按钮。
@@ -333,14 +334,43 @@ struct NowPlayingView: View {
                 .foregroundStyle(app.sleepActive ? palette.accent : .white.opacity(0.6))
                 .frame(minWidth: 44, minHeight: 44)
             }
-            Spacer()
+            // 三格等宽：左边出现剩余时间、中间出现设备名时，隔空播放图标始终在正中
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            let output = app.player.outputName
+            HStack(spacing: 6) {
+                Image(systemName: "airplayaudio")
+                if let output { Text(output).font(.caption).lineLimit(1) }
+            }
+            .foregroundStyle(output == nil ? .white.opacity(0.6) : palette.accent)
+            .frame(minWidth: 44, minHeight: 44)
+            .accessibilityHidden(true)
+            // 系统的选择按钮透明地盖在上面，点的是它
+            .overlay { RoutePicker() }
+            .frame(maxWidth: .infinity)
+
             Button { queueSheet = true } label: {
                 Image(systemName: "list.bullet").foregroundStyle(.white.opacity(0.8)).frame(width: 44, height: 44)
             }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
     }
+}
+
+/// 系统的隔空播放选择按钮。图标由外面画（要和两边的图标一样大小、一样颜色），这里只负责点按。
+private struct RoutePicker: UIViewRepresentable {
+    func makeUIView(context: Context) -> AVRoutePickerView {
+        let v = AVRoutePickerView()
+        v.tintColor = .clear
+        v.activeTintColor = .clear
+        v.backgroundColor = .clear
+        v.prioritizesVideoDevices = false
+        return v
+    }
+
+    func updateUIView(_ v: AVRoutePickerView, context: Context) {}
 }
 
 extension Song: Identifiable {}
