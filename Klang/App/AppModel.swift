@@ -55,6 +55,7 @@ final class AppModel {
     var tab: AppTab = .home
     var paths: [AppTab: [Route]] = [:]
     var nowPlayingOpen = false
+    let transition = PlayerTransition()
     /// 要加入歌单的歌（非空时弹出选择歌单）
     var addToPlaylistSongs: [Song]?
 

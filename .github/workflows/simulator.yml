@@ -9,7 +9,7 @@ on:
         type: boolean
         default: false
       opening_only:
-        description: 只录播放页展开和收起
+        description: 只测播放页手势，并录下展开和收起
         type: boolean
         default: false
 
@@ -73,12 +73,14 @@ jobs:
           if [ "${{ inputs.opening_only }}" = "true" ]; then
             xcrun simctl launch "$DEVICE" $ID -debugScreen home $ZH; sleep 12
             xcrun simctl terminate "$DEVICE" $ID
+            xcodebuild build-for-testing -project Klang.xcodeproj -scheme KlangUITests -destination "id=$DEVICE" -derivedDataPath build > uitest.log 2>&1 || { grep -E "error:" uitest.log | sort -u | head -20; exit 1; }
             xcrun simctl io "$DEVICE" recordVideo --codec h264 --force shots/opening.mp4 & REC=$!
             sleep 2
-            xcrun simctl launch "$DEVICE" $ID -debugScreen opening $ZH
-            waitdone 12 "$T"; sleep 1
+            RC=0; xcodebuild test-without-building -project Klang.xcodeproj -scheme KlangUITests -destination "id=$DEVICE" -derivedDataPath build > uitest.log 2>&1 || RC=$?
             kill -INT $REC; wait $REC || true
-            exit
+            grep -E "error:|Test Case|TEST " uitest.log | sort -u > shots/uitest.txt || true; cat shots/uitest.txt
+            D=$(xcrun simctl get_app_container "$DEVICE" $ID data); cp "$D/Library/Application Support/selftest.txt" shots/ || true
+            exit $RC
           fi
           shot "$DEVICE" 00-home home 14
           xcrun simctl terminate "$DEVICE" $ID || true

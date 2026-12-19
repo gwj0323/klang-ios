@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2.14"
-    CURRENT_PROJECT_VERSION: "17"
+    MARKETING_VERSION: "0.2.15"
+    CURRENT_PROJECT_VERSION: "18"
 targets:
   Klang:
     type: application
@@ -71,3 +71,30 @@ targets:
         CODE_SIGNING_ALLOWED: "NO"
         CODE_SIGNING_REQUIRED: "NO"
         CODE_SIGN_IDENTITY: ""
+  # 播放页手势测试，只在模拟器上跑，不进安装包
+  KlangUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: KlangUITests
+    dependencies:
+      - target: Klang
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: "YES"
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.gwj0323.klang.uitests
+        TEST_TARGET_NAME: Klang
+        CODE_SIGN_IDENTITY: "-"
+schemes:
+  Klang:
+    build:
+      targets:
+        Klang: all
+  KlangUITests:
+    build:
+      targets:
+        Klang: [test]
+        KlangUITests: [test]
+    test:
+      config: Debug
+      targets: [KlangUITests]

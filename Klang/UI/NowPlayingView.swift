@@ -4,7 +4,10 @@ import SwiftUI
 /// 沉浸式播放页：随封面变色的流动背景；封面页 / 歌词页左右切换；歌名、进度条、控制按钮。
 struct NowPlayingView: View {
     @Environment(AppModel.self) private var app
-    @Environment(\.dismiss) private var dismiss
+    /// 外壳铺满整个屏幕，状态栏和底部横条的高度由它传进来
+    var insets: EdgeInsets
+    /// 展开、收起时封面由动画里的那张代替
+    var hideCover: Bool
     @State private var page = 0
     @State private var palette = CoverPalette.default
     @State private var queueSheet = false
@@ -34,11 +37,13 @@ struct NowPlayingView: View {
                 controls
                 bottomRow
             }
+            .padding(insets)
             .foregroundStyle(.white)
             // 这一页各行高度固定，字号放大到这里为止，再大会叠在一起
             .dynamicTypeSize(...DynamicTypeSize.xLarge)
         }
-        .modifier(SwipeDownDismiss(onLyrics: page == 1) { dismiss() })
+        .coordinateSpace(.named("playerPage"))
+        .onChange(of: page, initial: true) { _, v in app.transition.onLyrics = v == 1 }
         .onAppear {
             // 取色在切歌时就做好了，打开时直接用，不在动画过程中再算再渐变
             palette = app.settings.coverTheme ? (PaletteCache.get(song?.coverUrl) ?? .default) : .default
@@ -82,7 +87,8 @@ struct NowPlayingView: View {
         VStack(spacing: 4) {
             Capsule().fill(.white.opacity(0.45)).frame(width: 36, height: 5).padding(.top, 6)
             HStack {
-                Button { dismiss() } label: { Image(systemName: "chevron.down").font(.title3.weight(.semibold)).frame(width: 44, height: 44) }
+                Button { app.nowPlayingOpen = false } label: { Image(systemName: "chevron.down").font(.title3.weight(.semibold)).frame(width: 44, height: 44) }
+                    .accessibilityLabel("收起播放页")
                 Spacer()
                 VStack(spacing: 2) {
                     Text(sourceLine(song)).font(.footnote).foregroundStyle(.white.opacity(0.8)).lineLimit(1)
@@ -92,6 +98,7 @@ struct NowPlayingView: View {
                                 Text(label).font(.caption.weight(page == i ? .bold : .regular))
                                     .foregroundStyle(.white.opacity(page == i ? 1 : 0.45))
                             }
+                            .accessibilityAddTraits(page == i ? .isSelected : [])
                         }
                     }
                 }
@@ -227,6 +234,7 @@ struct NowPlayingView: View {
         .scrollTargetBehavior(.paging)
         .scrollPosition(id: Binding<Int?>(get: { page }, set: { if let v = $0 { page = v } }))
         .frame(maxHeight: .infinity)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("playerPage")) } action: { app.transition.pager = $0 }
     }
 
     private func coverPage(_ song: Song?) -> some View {
@@ -235,6 +243,11 @@ struct NowPlayingView: View {
             CrossfadeCover(url: song?.coverUrl)
                 .aspectRatio(1, contentMode: .fit)
                 .shadow(color: .black.opacity(0.35), radius: 24, y: 12)
+                .opacity(hideCover ? 0 : 1)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("playerPage")) } action: { r in
+                    // 翻到歌词页时封面在屏幕外，那个位置不要
+                    if r.minX >= 0 { app.transition.cover = r }
+                }
                 // 封面上不要任何隐式动画（换歌时别处的动画事务不会带到这里）
                 .transaction { $0.animation = nil }
                 .onTapGesture { withAnimation { page = 1 } }
@@ -416,32 +429,6 @@ private struct CrossfadeCover: View {
                 guard !Task.isCancelled, let img else { return }
                 withTransaction(t) { shown = (url, img) }
             }
-    }
-}
-
-/// 下滑关闭播放页。
-/// iOS 18 起封面页用系统放大转场自带的手势，跟手缩回迷你播放条。
-/// 歌词页要关掉它：它把从左往右的横滑也当成关闭，会划不回封面；这时改为在歌词以外的地方下滑，松手后收起。
-/// iOS 17 没有放大转场，两页都是松手后收起。
-private struct SwipeDownDismiss: ViewModifier {
-    var onLyrics: Bool
-    var onDismiss: () -> Void
-
-    private var ownGesture: Bool {
-        if #available(iOS 18.0, *) { return onLyrics }
-        return true
-    }
-
-    func body(content: Content) -> some View {
-        content
-            .interactiveDismissDisabled(onLyrics)
-            .gesture(
-                DragGesture(minimumDistance: 20).onEnded { v in
-                    let down = v.translation.height > 0 && v.translation.height > abs(v.translation.width) * 1.5
-                    if down && (v.translation.height > 100 || v.predictedEndTranslation.height > 300) { onDismiss() }
-                },
-                including: ownGesture ? .all : .subviews
-            )
     }
 }
 

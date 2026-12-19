@@ -17,19 +17,12 @@ struct KlangApp: App {
 /// 根视图：底部标签栏（首页 / 曲库 / 我的 + 单独的搜索）、迷你播放条、全屏播放页。
 struct RootView: View {
     @Environment(AppModel.self) private var app
-    @Namespace private var coverNS
-    @State private var backdrop = false
-    @State private var backdropTask: Task<Void, Never>?
+    @Environment(\.colorScheme) private var scheme
 
     var body: some View {
         @Bindable var app = app
         ZStack(alignment: .bottom) {
             tabs
-            // 播放页展开到全屏后，系统动画收尾时四角还是圆的，后面浅色的页面会露出一圈白边。
-            // 展开后半段把后面变黑，完全展开后再撤掉（这时已被挡住），收起时后面仍是原来的页面。
-            Color.black.ignoresSafeArea()
-                .opacity(backdrop ? 1 : 0)
-                .allowsHitTesting(false)
             if let t = app.toast {
                 ToastView(text: t)
                     .padding(.bottom, 140)
@@ -37,26 +30,13 @@ struct RootView: View {
             }
         }
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: app.toast)
-        .fullScreenCover(isPresented: $app.nowPlayingOpen) {
-            nowPlaying
+        // 播放页放在一层透明的全屏页里，系统自带的出现、消失动画都关掉，展开和收起由 PlayerContainer 自己画
+        .fullScreenCover(isPresented: Binding(get: { app.transition.shown }, set: { if !$0 { setShown(false) } })) {
+            PlayerContainer(outerScheme: scheme) { setShown(false) }
+                .presentationBackground(.clear)
         }
-        .onChange(of: app.nowPlayingOpen) { _, open in
-            // 不用 .task：这一层被播放页盖住时它可能被取消，黑底就撤不掉了
-            backdropTask?.cancel()
-            guard open else {
-                withAnimation(.easeOut(duration: 0.1)) { backdrop = false }
-                return
-            }
-            backdropTask = Task { @MainActor in
-                try? await Task.sleep(nanoseconds: 180_000_000)
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeIn(duration: 0.15)) { backdrop = true }
-                try? await Task.sleep(nanoseconds: 1_200_000_000)
-                guard !Task.isCancelled else { return }
-                backdrop = false
-            }
-        }
-        .sheet(isPresented: Binding(get: { app.addToPlaylistSongs != nil && !app.nowPlayingOpen }, set: { if !$0 { app.addToPlaylistSongs = nil } })) {
+        .onChange(of: app.nowPlayingOpen) { _, open in if open { setShown(true) } }
+        .sheet(isPresented: Binding(get: { app.addToPlaylistSongs != nil && !app.transition.shown }, set: { if !$0 { app.addToPlaylistSongs = nil } })) {
             AddToPlaylistSheet(songs: app.addToPlaylistSongs ?? [])
         }
         .onOpenURL { url in
@@ -67,6 +47,8 @@ struct RootView: View {
             if let msg { app.showToast(msg); app.player.errorMessage = nil }
         }
         .task {
+            // 从桌面快捷菜单冷启动时，界面出来之前就已经要求打开播放页了
+            if app.nowPlayingOpen { setShown(true) }
             HighRefresh.apply(app.settings.forceHighRefresh)
             #if DEBUG
             await DebugHarness.open(app)
@@ -74,22 +56,19 @@ struct RootView: View {
         }
     }
 
-    /// 和“音乐”App 一样：整条迷你播放条展开成播放页，关闭时缩回去。
-    @ViewBuilder
-    private var nowPlaying: some View {
-        if #available(iOS 18.0, *) {
-            NowPlayingView().navigationTransition(.zoom(sourceID: "miniplayer", in: coverNS))
-        } else {
-            NowPlayingView()
-        }
+    private func setShown(_ on: Bool) {
+        guard app.transition.shown != on else { return }
+        var t = Transaction()
+        t.disablesAnimations = true
+        withTransaction(t) { app.transition.shown = on }
     }
 
     @ViewBuilder
     private var tabs: some View {
         if #available(iOS 26.0, *) {
-            ModernTabs(coverNS: coverNS)
+            ModernTabs()
         } else {
-            LegacyTabs(coverNS: coverNS)
+            LegacyTabs()
         }
     }
 }
@@ -113,7 +92,6 @@ struct TabStack<Content: View>: View {
 @available(iOS 26.0, *)
 struct ModernTabs: View {
     @Environment(AppModel.self) private var app
-    var coverNS: Namespace.ID
 
     var body: some View {
         @Bindable var app = app
@@ -134,7 +112,7 @@ struct ModernTabs: View {
         .tabBarMinimizeBehavior(.onScrollDown)
 
         if app.player.current != nil {
-            base.tabViewBottomAccessory { MiniPlayer(coverNS: coverNS) }
+            base.tabViewBottomAccessory { MiniPlayer() }
         } else {
             base
         }
@@ -144,37 +122,29 @@ struct ModernTabs: View {
 /// iOS 17 / 18：普通标签栏，迷你播放条浮在标签栏上方。
 struct LegacyTabs: View {
     @Environment(AppModel.self) private var app
-    var coverNS: Namespace.ID
 
     var body: some View {
         @Bindable var app = app
         TabView(selection: $app.tab) {
-            TabStack(tab: .home) { HomeView() }.miniPlayerInset(coverNS)
+            TabStack(tab: .home) { HomeView() }.modifier(MiniPlayerInset())
                 .tabItem { Label("首页", systemImage: "house.fill") }.tag(AppTab.home)
-            TabStack(tab: .library) { LibraryView() }.miniPlayerInset(coverNS)
+            TabStack(tab: .library) { LibraryView() }.modifier(MiniPlayerInset())
                 .tabItem { Label("曲库", systemImage: "music.note.list") }.tag(AppTab.library)
-            TabStack(tab: .me) { MeView() }.miniPlayerInset(coverNS)
+            TabStack(tab: .me) { MeView() }.modifier(MiniPlayerInset())
                 .tabItem { Label("我的", systemImage: "person.fill") }.tag(AppTab.me)
-            TabStack(tab: .search) { SearchView() }.miniPlayerInset(coverNS)
+            TabStack(tab: .search) { SearchView() }.modifier(MiniPlayerInset())
                 .tabItem { Label("搜索", systemImage: "magnifyingglass") }.tag(AppTab.search)
         }
     }
 }
 
-extension View {
-    func miniPlayerInset(_ ns: Namespace.ID) -> some View {
-        modifier(MiniPlayerInset(coverNS: ns))
-    }
-}
-
 private struct MiniPlayerInset: ViewModifier {
     @Environment(AppModel.self) private var app
-    var coverNS: Namespace.ID
 
     func body(content: Content) -> some View {
         content.safeAreaInset(edge: .bottom, spacing: 0) {
             if app.player.current != nil {
-                MiniPlayer(coverNS: coverNS)
+                MiniPlayer()
                     .frame(height: 56)
                     .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
@@ -188,22 +158,42 @@ private struct MiniPlayerInset: ViewModifier {
 /// 迷你播放条：点按打开播放页，左右滑动切歌。
 struct MiniPlayer: View {
     @Environment(AppModel.self) private var app
-    var coverNS: Namespace.ID
     @State private var dragX: CGFloat = 0
 
     var body: some View {
-        // 转场的起点是整条播放条，不只是小封面
-        if #available(iOS 18.0, *) {
-            bar.matchedTransitionSource(id: "miniplayer", in: coverNS)
-        } else {
-            bar
-        }
-    }
-
-    private var bar: some View {
         let p = app.player
-        return HStack(spacing: 10) {
+        MiniBarContent(dragX: dragX, onArtFrame: { app.transition.miniArt = $0 })
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { app.transition.mini = $0 }
+            // 展开 / 收起期间由动画里的那份代替，两份不能同时看到
+            .opacity(app.transition.shown ? 0 : 1)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("miniPlayer")
+            .contentShape(Rectangle())
+            .onTapGesture { app.nowPlayingOpen = true }
+            .gesture(
+                DragGesture(minimumDistance: 20)
+                    .onChanged { v in if abs(v.translation.width) > abs(v.translation.height) { dragX = v.translation.width * 0.5 } }
+                    .onEnded { v in
+                        if v.translation.width < -60 { p.next() } else if v.translation.width > 60 { p.previous() }
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { dragX = 0 }
+                    }
+            )
+    }
+}
+
+/// 迷你播放条的内容。展开动画的开头也画这一份，和真的播放条完全一样。
+struct MiniBarContent: View {
+    @Environment(AppModel.self) private var app
+    var dragX: CGFloat = 0
+    var artVisible = true
+    var onArtFrame: ((CGRect) -> Void)? = nil
+
+    var body: some View {
+        let p = app.player
+        HStack(spacing: 10) {
             Artwork(song: p.current, size: 40, cornerRadius: 8).frame(width: 40, height: 40)
+                .opacity(artVisible ? 1 : 0)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { onArtFrame?($0) }
             VStack(alignment: .leading, spacing: 1) {
                 Text(p.current?.title ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text(p.current?.artistText ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -224,15 +214,5 @@ struct MiniPlayer: View {
         .foregroundStyle(.primary)
         .padding(.leading, 8)
         .padding(.trailing, 10)
-        .contentShape(Rectangle())
-        .onTapGesture { app.nowPlayingOpen = true }
-        .gesture(
-            DragGesture(minimumDistance: 20)
-                .onChanged { v in if abs(v.translation.width) > abs(v.translation.height) { dragX = v.translation.width * 0.5 } }
-                .onEnded { v in
-                    if v.translation.width < -60 { p.next() } else if v.translation.width > 60 { p.previous() }
-                    withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { dragX = 0 }
-                }
-        )
     }
 }
