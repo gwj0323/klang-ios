@@ -114,7 +114,7 @@ final class AppModel {
         qqAccount = await qq.account
         biliAccount = await bili.account
         accountsLoaded = true
-        recent =await history.recentSongs()
+        recent = await history.recentSongs()
         localSongs = await library.cached()
         if let s = player.current { loadLyrics(s) }
         refreshHome()
