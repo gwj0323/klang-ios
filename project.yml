@@ -9,8 +9,8 @@ options:
 settings:
   base:
     SWIFT_VERSION: "5.0"
-    MARKETING_VERSION: "0.2.17"
-    CURRENT_PROJECT_VERSION: "20"
+    MARKETING_VERSION: "0.2.18"
+    CURRENT_PROJECT_VERSION: "21"
 targets:
   Klang:
     type: application

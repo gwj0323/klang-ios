@@ -23,7 +23,7 @@ struct HomeView: View {
                 if loggedIn {
                     HStack(spacing: 12) {
                         QuickTile(title: "私人 FM", subtitle: "根据口味推荐", icon: "dot.radiowaves.left.and.right") { app.startPersonalFm() }
-                        QuickTile(title: "我喜欢的音乐", subtitle: "网易云", icon: "heart.fill") {
+                        QuickTile(title: "我喜欢", subtitle: "网易云", icon: "heart.fill") {
                             if let liked = home.neteasePlaylists.value?.first(where: \.isLiked) { app.push(.playlist(liked)) }
                         }
                     }
