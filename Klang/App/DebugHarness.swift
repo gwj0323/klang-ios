@@ -54,6 +54,18 @@ enum DebugHarness {
         case "nowplaying", "lyrics", "queue":
             _ = await until(12) { app.home.newSongs.value?.isEmpty == false }
             if let songs = app.home.newSongs.value, !songs.isEmpty { app.play(songs, 0); app.nowPlayingOpen = true }
+        case "opening":
+            // 录展开 / 收起动画用：开、关各两遍
+            _ = await until(15) { app.home.newSongs.value?.isEmpty == false }
+            if let songs = app.home.newSongs.value, !songs.isEmpty { app.play(songs, 0) }
+            await sleep(5)
+            for _ in 0..<2 {
+                app.nowPlayingOpen = true
+                await sleep(3)
+                app.nowPlayingOpen = false
+                await sleep(2)
+            }
+            log("DONE")
         case "resume":
             let at = app.player.restoredPositionMs
             app.player.seek(to: at + 5000)

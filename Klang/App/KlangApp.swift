@@ -18,11 +18,18 @@ struct KlangApp: App {
 struct RootView: View {
     @Environment(AppModel.self) private var app
     @Namespace private var coverNS
+    @State private var backdrop = false
+    @State private var backdropTask: Task<Void, Never>?
 
     var body: some View {
         @Bindable var app = app
         ZStack(alignment: .bottom) {
             tabs
+            // 播放页展开到全屏后，系统动画收尾时四角还是圆的，后面浅色的页面会露出一圈白边。
+            // 展开后半段把后面变黑，完全展开后再撤掉（这时已被挡住），收起时后面仍是原来的页面。
+            Color.black.ignoresSafeArea()
+                .opacity(backdrop ? 1 : 0)
+                .allowsHitTesting(false)
             if let t = app.toast {
                 ToastView(text: t)
                     .padding(.bottom, 140)
@@ -32,6 +39,22 @@ struct RootView: View {
         .animation(.spring(response: 0.35, dampingFraction: 0.85), value: app.toast)
         .fullScreenCover(isPresented: $app.nowPlayingOpen) {
             nowPlaying
+        }
+        .onChange(of: app.nowPlayingOpen) { _, open in
+            // 不用 .task：这一层被播放页盖住时它可能被取消，黑底就撤不掉了
+            backdropTask?.cancel()
+            guard open else {
+                withAnimation(.easeOut(duration: 0.1)) { backdrop = false }
+                return
+            }
+            backdropTask = Task { @MainActor in
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeIn(duration: 0.15)) { backdrop = true }
+                try? await Task.sleep(nanoseconds: 1_200_000_000)
+                guard !Task.isCancelled else { return }
+                backdrop = false
+            }
         }
         .sheet(isPresented: Binding(get: { app.addToPlaylistSongs != nil && !app.nowPlayingOpen }, set: { if !$0 { app.addToPlaylistSongs = nil } })) {
             AddToPlaylistSheet(songs: app.addToPlaylistSongs ?? [])
