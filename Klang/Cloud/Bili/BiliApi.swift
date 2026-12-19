@@ -482,7 +482,9 @@ actor BiliApi {
         all += backups.compactMap { $0 as? String }.filter { !$0.isEmpty }
         all = all.filter(goodUrl)
         let port = Rx(#"://[^/]+:\d+"#)
-        return all.first { !$0.contains("mcdn") && !port.contains($0) } ?? all.first
+        let cdn = all.filter { !$0.contains("mcdn") && !port.contains($0) }
+        // akamaized 不收 bytes=0- 这种开口请求，有别的就不用它
+        return cdn.first { !$0.contains("akamaized") } ?? cdn.first ?? all.first
     }
 
     /// 按首选音质取音频地址，取不到依次降级。

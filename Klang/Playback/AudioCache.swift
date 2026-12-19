@@ -116,11 +116,29 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
             FileManager.default.createFile(atPath: partURL.path, contents: nil)
             writer = try? FileHandle(forWritingTo: partURL)
             reader = try? FileHandle(forReadingFrom: partURL)
-            var req = URLRequest(url: remote)
-            headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
-            mainTask = session.dataTask(with: req)
-            mainTask?.resume()
+            startMain()
         }
+    }
+
+    /// B 站的服务器不收整首请求（不带 Range 返回 567，备用服务器连 bytes=0- 也返回 403），
+    /// 只能写明起止位置一段一段取。
+    static let chunkSize: Int64 = 1024 * 1024
+    private lazy var chunked = NetGuard.isBili(remote.absoluteString)
+    private var chunkStart: Int64 = 0
+
+    private func startMain() {
+        var req = URLRequest(url: remote)
+        headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
+        chunkStart = downloaded
+        if chunked { req.setValue("bytes=\(downloaded)-\(downloaded + Self.chunkSize - 1)", forHTTPHeaderField: "Range") }
+        mainTask = session.dataTask(with: req)
+        mainTask?.resume()
+    }
+
+    /// 从 “Content-Range: bytes 0-999/100141” 里取整首的大小。
+    static func totalSize(_ h: HTTPURLResponse) -> Int64? {
+        guard h.statusCode == 206, let s = h.value(forHTTPHeaderField: "Content-Range"), let last = s.split(separator: "/").last else { return nil }
+        return Int64(last)
     }
 
     /// 换歌时调用：停下载、删半截文件（下完的已经挪走，不受影响）。
@@ -207,8 +225,12 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     private func startRange(for req: AVAssetResourceLoadingRequest, from offset: Int64) {
         var r = URLRequest(url: remote)
         headers.forEach { r.setValue($1, forHTTPHeaderField: $0) }
-        if let d = req.dataRequest, !d.requestsAllDataToEndOfResource {
-            r.setValue("bytes=\(offset)-\(offset + Int64(d.requestedLength) - 1)", forHTTPHeaderField: "Range")
+        var end: Int64?
+        if let d = req.dataRequest, !d.requestsAllDataToEndOfResource { end = d.requestedOffset + Int64(d.requestedLength) - 1 }
+        // 分段取的服务器：这一段取完，再接着取下一段（见 didCompleteWithError）
+        if chunked { end = min(end ?? Int64.max, offset + Self.chunkSize - 1, total > 0 ? total - 1 : Int64.max) }
+        if let end {
+            r.setValue("bytes=\(offset)-\(end)", forHTTPHeaderField: "Range")
         } else {
             r.setValue("bytes=\(offset)-", forHTTPHeaderField: "Range")
         }
@@ -222,14 +244,28 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
 
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
                     completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
-        guard dataTask === mainTask else { completionHandler(.allow); return }
-        if let h = response as? HTTPURLResponse, !(200..<300).contains(h.statusCode) {
+        let http = response as? HTTPURLResponse
+        let ok = http.map { (200..<300).contains($0.statusCode) } ?? true
+        guard dataTask === mainTask else {
+            // 不是音频（服务器报错页之类）就别喂给播放器
+            if !ok || http?.statusCode == 200 {
+                if let req = rangeTasks.removeValue(forKey: dataTask.taskIdentifier), !req.isFinished, !req.isCancelled {
+                    req.finishLoading(with: URLError(.badServerResponse))
+                }
+                completionHandler(.cancel)
+                return
+            }
+            completionHandler(.allow)
+            return
+        }
+        // 第二段起必须是 206；返回 200 说明又从头给了，接上去会错位
+        if !ok || (chunkStart > 0 && http?.statusCode != 206) {
             failed = URLError(.badServerResponse)
             completionHandler(.cancel)
             process()
             return
         }
-        total = response.expectedContentLength
+        total = http.flatMap(Self.totalSize) ?? response.expectedContentLength
         let mime = (response.mimeType ?? "").lowercased()
         (uti, ext) = Self.type(mime: mime, ext: ext)
         completionHandler(.allow)
@@ -255,15 +291,29 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         if let req = rangeTasks.removeValue(forKey: task.taskIdentifier) {
             if !req.isFinished && !req.isCancelled {
-                if let error, (error as? URLError)?.code != .cancelled { req.finishLoading(with: error) } else { req.finishLoading() }
+                if let error, (error as? URLError)?.code != .cancelled {
+                    req.finishLoading(with: error)
+                } else if error == nil, chunked, total > 0, let d = req.dataRequest {
+                    let end = d.requestsAllDataToEndOfResource ? total : min(total, d.requestedOffset + Int64(d.requestedLength))
+                    if d.currentOffset < end, task.countOfBytesReceived > 0 {
+                        startRange(for: req, from: d.currentOffset)
+                    } else {
+                        req.finishLoading()
+                    }
+                } else {
+                    req.finishLoading()
+                }
             }
             return
         }
         guard task === mainTask, !cancelled else { return }
         if let error {
-            failed = error
+            if failed == nil { failed = error }
             try? FileManager.default.removeItem(at: partURL)
-        } else if total <= 0 || downloaded >= total {
+        } else if failed == nil, chunked, total > 0, downloaded < total, downloaded > chunkStart {
+            startMain()
+            return
+        } else if failed == nil, total <= 0 || downloaded >= total {
             finished = true
             try? writer?.close()
             writer = nil

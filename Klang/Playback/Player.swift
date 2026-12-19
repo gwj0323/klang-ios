@@ -528,7 +528,8 @@ final class Player {
                         self.bypassCacheKey = key
                         self.cacheLoader?.cancel()
                         self.cacheLoader = nil
-                        self.reloadCurrent()
+                        // 失败时 isPlaying 已经是 false，要按用户本来想不想放来决定
+                        self.load(index: self.index, autoplay: self.wantPlay, resumeAt: self.positionMs)
                         return
                     }
                     self.isBuffering = false

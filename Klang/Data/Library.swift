@@ -436,6 +436,7 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         let cfg = URLSessionConfiguration.default
         cfg.allowsCellularAccess = !wifiOnly
         cfg.timeoutIntervalForRequest = 30
+        if let u = req.url, NetGuard.isBili(u.absoluteString) { return try await chunked(req, cfg, progress) }
         let session = URLSession(configuration: cfg, delegate: d, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         return try await withTaskCancellationHandler {
@@ -445,6 +446,38 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
             }
         } onCancel: {
             session.invalidateAndCancel()
+        }
+    }
+
+    /// B 站的服务器不收整首请求，一段一段取（和 CachingLoader 一样）。
+    private static func chunked(_ base: URLRequest, _ cfg: URLSessionConfiguration, _ progress: @Sendable (Double) -> Void) async throws -> URL {
+        let session = URLSession(configuration: cfg)
+        defer { session.finishTasksAndInvalidate() }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        FileManager.default.createFile(atPath: tmp.path, contents: nil)
+        let out = try FileHandle(forWritingTo: tmp)
+        defer { try? out.close() }
+        do {
+            var done: Int64 = 0
+            var total = Int64.max
+            while done < total {
+                try Task.checkCancellation()
+                var r = base
+                r.setValue("bytes=\(done)-\(done + CachingLoader.chunkSize - 1)", forHTTPHeaderField: "Range")
+                let (data, rsp) = try await session.data(for: r)
+                let code = (rsp as? HTTPURLResponse)?.statusCode ?? 0
+                guard code == 206 || (code == 200 && done == 0), !data.isEmpty else { throw HTTPError.message("服务器返回 \(code)") }
+                try out.write(contentsOf: data)
+                done += Int64(data.count)
+                guard code == 206 else { break }
+                guard let h = rsp as? HTTPURLResponse, let t = CachingLoader.totalSize(h) else { throw HTTPError.message("服务器没有给出文件大小") }
+                total = t
+                progress(Double(done) / Double(total))
+            }
+            return tmp
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+            throw error
         }
     }
 
