@@ -28,7 +28,6 @@ enum LrcParser {
     private static let offsetTag = try! NSRegularExpression(pattern: #"^\[offset:\s*([+-]?\d+)\s*\]"#, options: .caseInsensitive)
 
     private static let tolerance: Int64 = 800
-    private static let wordWindow: Int64 = 2500
 
     private struct Raw {
         var timeMs: Int64
@@ -92,8 +91,10 @@ enum LrcParser {
         if !bundle.roma.isBlank {
             lines = attach(lines, parse(bundle.roma)) { l, r in var l = l; l.roma = r; return l }
         }
-        if wordByWord && !wordSource.isBlank {
+        if !wordSource.isBlank {
             lines = attachWords(lines, parse(wordSource).filter { !($0.words ?? []).isEmpty })
+            // 关掉逐字显示时也用逐字那份的时间，只是不逐字点亮
+            if !wordByWord { lines = lines.map { l in var l = l; l.words = nil; return l } }
         }
         return lines
     }
@@ -116,30 +117,54 @@ enum LrcParser {
         String(s.lowercased().filter { $0.isLetter || $0.isNumber })
     }
 
-    /// 给普通行挂逐字时间：在 ±2.5 秒内找文字相同的逐字行，取时间最近的；每条逐字行只用一次。
+    /// 给普通行挂逐字时间，换句时间也改用逐字那份的。
+    /// 网易云的逐行和逐字歌词是两次分别打的轴，常差零点几秒到一两秒；混着用会换句和点亮对不上。
+    /// 按先后顺序把文字相同的行配对（重复的句子取时间最接近的）；配不上的行跟着前一句的差值一起挪。
     static func attachWords(_ main: [LyricLine], _ wordLines: [LyricLine]) -> [LyricLine] {
-        if wordLines.isEmpty { return main }
-        let keys = wordLines.map { norm($0.wordText) }
-        var used = Array(repeating: false, count: wordLines.count)
-        var from = 0
-        return main.map { line in
-            let key = norm(line.text)
-            if key.isEmpty { return line }
-            while from < wordLines.count && wordLines[from].timeMs < line.timeMs - wordWindow { from += 1 }
-            var best = -1
-            var bestDiff = Int64.max
-            var k = from
-            while k < wordLines.count && wordLines[k].timeMs <= line.timeMs + wordWindow {
-                let diff = abs(wordLines[k].timeMs - line.timeMs)
-                if !used[k] && keys[k] == key && diff < bestDiff { best = k; bestDiff = diff }
-                k += 1
-            }
-            if best < 0 { return line }
-            used[best] = true
-            var l = line
-            l.words = wordLines[best].words
-            return l
+        let n = main.count, m = wordLines.count
+        if n == 0 || m == 0 { return main }
+        let a = main.map { norm($0.text) }
+        let b = wordLines.map { norm($0.wordText) }
+        func gain(_ i: Int, _ j: Int) -> Int64 {
+            guard !a[i].isEmpty, a[i] == b[j] else { return 0 }
+            return 20_000 - min(19_000, abs(main[i].timeMs - wordLines[j].timeMs))
         }
+        // best[i][j]：main 从 i 起、wordLines 从 j 起能得到的最高分
+        var best = Array(repeating: Array(repeating: Int64(0), count: m + 1), count: n + 1)
+        for i in stride(from: n - 1, through: 0, by: -1) {
+            for j in stride(from: m - 1, through: 0, by: -1) {
+                let g = gain(i, j)
+                best[i][j] = max(best[i + 1][j], best[i][j + 1], g > 0 ? g + best[i + 1][j + 1] : 0)
+            }
+        }
+        var out = main
+        var shift: Int64?
+        var waiting: [Int] = []
+        var i = 0, j = 0
+        while i < n {
+            let g = j < m ? gain(i, j) : 0
+            if g > 0, best[i][j] == g + best[i + 1][j + 1] {
+                let w = wordLines[j]
+                let s = w.timeMs - main[i].timeMs
+                // 开头就配不上的行，用第一个配上的差值
+                for k in waiting { out[k].timeMs = max(0, main[k].timeMs + s) }
+                waiting = []
+                shift = s
+                out[i].timeMs = w.timeMs
+                out[i].words = w.words
+                i += 1
+                j += 1
+            } else if j < m, best[i][j] == best[i][j + 1] {
+                j += 1
+            } else {
+                if let shift { out[i].timeMs = max(0, main[i].timeMs + shift) } else { waiting.append(i) }
+                i += 1
+            }
+        }
+        // 当前句是二分查找的，必须按时间排好
+        return out.enumerated().sorted { x, y in
+            x.element.timeMs != y.element.timeMs ? x.element.timeMs < y.element.timeMs : x.offset < y.offset
+        }.map(\.element)
     }
 
     /// 当前应高亮的行：最后一个 timeMs <= positionMs 的行；还没到第一行时返回 -1。
