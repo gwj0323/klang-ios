@@ -244,7 +244,7 @@ struct NowPlayingView: View {
                 .aspectRatio(1, contentMode: .fit)
                 // 展开、收起时封面由动画里的那张代替
                 .opacity(app.transition.flying ? 0 : 1)
-                .background { CoverShadow(visible: !app.transition.flying) }
+                .background { CoverShadow(visible: app.transition.shadow) }
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .named("playerPage")) } action: { r in
                     // 翻到歌词页时封面在屏幕外，那个位置不要
                     if r.minX >= 0 { app.transition.cover = r }

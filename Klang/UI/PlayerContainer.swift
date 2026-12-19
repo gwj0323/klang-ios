@@ -9,6 +9,8 @@ final class PlayerTransition {
     var shown = false
     /// 封面正由动画里的那张代替，播放页自己的大封面先藏起来
     var flying = false
+    /// 大封面的影子显示出来
+    var shadow = false
     /// 播放页里大封面的位置（相对播放页左上角）
     @ObservationIgnored var cover: CGRect = .zero
     /// 停在歌词页
@@ -47,7 +49,6 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
     private let card = UIView()
     private let tint = GradientView()
     private let art = UIImageView()
-    private let artShadow = UIImageView()
     private var page: UIHostingController<AnyView>?
     private var mini: UIHostingController<AnyView>?
 
@@ -79,10 +80,8 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
         art.clipsToBounds = true
         art.layer.cornerCurve = .continuous
         art.layer.minificationFilter = .trilinear
-        artShadow.image = Self.shadowImage
         art.isHidden = true
-        artShadow.isHidden = true
-        for v in [dim, card, artShadow, art] { view.addSubview(v) }
+        for v in [dim, card, art] { view.addSubview(v) }
         card.addSubview(tint)
 
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panned(_:)))
@@ -211,16 +210,13 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
         dim.alpha = 0.45
     }
 
-    private func placeArt(_ r: CGRect, radius: CGFloat, shadow: CGFloat) {
+    private func placeArt(_ r: CGRect, radius: CGFloat) {
         art.frame = r
         art.layer.cornerRadius = radius
-        let pad = Self.shadowPad / Self.shadowSide * r.width
-        artShadow.frame = r.insetBy(dx: -pad, dy: -pad)
-        artShadow.alpha = shadow
     }
 
     /// 换上飞行的封面。停在歌词页、没有图时不飞，跟着播放条一起淡出淡入
-    private func beginFlight(at r: CGRect, radius: CGFloat, shadow: CGFloat) {
+    private func beginFlight(at r: CGRect, radius: CGFloat) {
         let t = app.transition
         let img = ImageLoader.shared.anyCached(app.player.current?.coverUrl)
         guard !t.onLyrics, t.cover.width > 0, t.miniArt.width > 0, let img else {
@@ -229,13 +225,10 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
             return
         }
         // 展开到一半就收起（或反过来）时封面已经在路上，接着飞，不重新摆位置
-        // （刚展开完的交接期也重新摆：那时飞行的阴影正在淡出）
         if art.isHidden || !t.flying {
             art.image = img
-            artShadow.layer.removeAllAnimations()
-            UIView.performWithoutAnimation { placeArt(r, radius: radius, shadow: shadow) }
+            UIView.performWithoutAnimation { placeArt(r, radius: radius) }
             art.isHidden = false
-            artShadow.isHidden = false
         }
         t.flying = true
         mini?.rootView = miniContent(artVisible: false)
@@ -244,7 +237,6 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
     private func endFlight() {
         app.transition.flying = false
         art.isHidden = true
-        artShadow.isHidden = true
     }
 
     // MARK: 展开和收起
@@ -262,28 +254,30 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
         moving = true
         keepHighRate(true)
         card.isUserInteractionEnabled = true
-        beginFlight(at: app.transition.miniArt, radius: 8, shadow: 0)
+        beginFlight(at: app.transition.miniArt, radius: 8)
 
         let flying = !art.isHidden
         glide(0.5) {
             self.placeFull()
-            if flying { self.placeArt(self.app.transition.cover, radius: 14, shadow: 1) }
+            if flying { self.placeArt(self.app.transition.cover, radius: 14) }
         } completion: {
             guard id == self.run else { return }
             self.moving = false
             self.keepHighRate(false)
             self.card.layer.cornerRadius = 0
-            // 先让页面里的大封面显示出来，再拿掉飞过来的那张，中间不会空一帧；
-            // 两边的阴影同时一进一出，不会叠深
+            // 先让页面里的大封面显示出来，再拿掉飞过来的那张，中间不会空一帧
             self.app.transition.flying = false
-            self.fade(self.artShadow, 0, 0.15, 0)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) {
                 if id == self.run { self.endFlight() }
             }
         }
         fade(tint, 1, 0.08, 0)
         fade(mini?.view, 0, 0.12, 0)
         fade(page?.view, 1, 0.2, 0.05)
+        // 影子只有页面里这一层，封面快到位时淡入一次，落定时不再有任何变化
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.22) {
+            if id == self.run { self.app.transition.shadow = true }
+        }
     }
 
     private func close() {
@@ -292,8 +286,9 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
         moving = true
         keepHighRate(true)
         card.isUserInteractionEnabled = false
+        app.transition.shadow = false
         if card.layer.cornerRadius == 0 { card.layer.cornerRadius = screenRadius }
-        beginFlight(at: app.transition.cover.offsetBy(dx: 0, dy: card.frame.minY), radius: 14, shadow: 1)
+        beginFlight(at: app.transition.cover.offsetBy(dx: 0, dy: card.frame.minY), radius: 14)
 
         let flying = !art.isHidden
         glide(0.44) {
@@ -303,7 +298,7 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
             self.page?.view.center = CGPoint(x: r.width / 2, y: self.size.height / 2)
             self.tint.center = CGPoint(x: r.width / 2, y: self.size.height / 2)
             self.dim.alpha = 0
-            if flying { self.placeArt(self.app.transition.miniArt, radius: 8, shadow: 0) }
+            if flying { self.placeArt(self.app.transition.miniArt, radius: 8) }
         } completion: {
             guard id == self.run else { return }
             self.keepHighRate(false)
@@ -394,7 +389,7 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
         @objc func tick() {}
     }
 
-    /// 封面的影子预先画成一张图，动画里只缩放它，不用每帧重算模糊
+    /// 封面的影子预先画成一张图，淡入时不用每帧重算模糊
     static let shadowSide: CGFloat = 354
     static let shadowPad: CGFloat = 80
     static let shadowImage: UIImage = {
@@ -413,7 +408,7 @@ final class PlayerStage: UIViewController, UIGestureRecognizerDelegate {
     }()
 }
 
-/// 大封面的影子，和飞行时用的是同一张图，交接时看不出差别
+/// 大封面的影子
 struct CoverShadow: View {
     var visible: Bool
 
@@ -426,7 +421,7 @@ struct CoverShadow: View {
                 .offset(x: -pad, y: -pad)
         }
         .opacity(visible ? 1 : 0)
-        .animation(visible ? .easeInOut(duration: 0.15) : nil, value: visible)
+        .animation(.easeOut(duration: visible ? 0.3 : 0.1), value: visible)
         .allowsHitTesting(false)
     }
 }
