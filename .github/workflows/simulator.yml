@@ -7,6 +7,7 @@ on:
 jobs:
   smoke:
     runs-on: macos-latest
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@v4
 
@@ -17,7 +18,7 @@ jobs:
 
       - name: Generate project
         run: |
-          brew install xcodegen librsvg
+          brew install xcodegen librsvg ffmpeg
           rsvg-convert -w 1024 -h 1024 Resources/AppIcon.svg -o Klang/Assets.xcassets/AppIcon.appiconset/icon.png
           xcodegen generate
 
@@ -31,30 +32,80 @@ jobs:
 
       - name: Run in simulator
         run: |
-          set -x
-          DEVICE=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
-          xcrun simctl boot "$DEVICE"
-          xcrun simctl bootstatus "$DEVICE" -b
-          xcrun simctl install "$DEVICE" build/Build/Products/Debug-iphonesimulator/Klang.app
-          mkdir -p shots
-          for screen in home search me nowplaying lyrics library effects settings bililogin biliplay; do
-            xcrun simctl terminate "$DEVICE" io.github.gwj0323.klang || true
-            xcrun simctl launch "$DEVICE" io.github.gwj0323.klang -debugScreen "$screen"
-            sleep 14
-            xcrun simctl io "$DEVICE" screenshot "shots/$screen.png"
-            if ! xcrun simctl spawn "$DEVICE" launchctl list | grep -q io.github.gwj0323.klang; then
-              echo "::error::App is not running after launching $screen (crashed?)"
-              FAILED=1
-            fi
+          APP=build/Build/Products/Debug-iphonesimulator/Klang.app
+          ID=io.github.gwj0323.klang
+          ZH="-AppleLanguages (zh-Hans) -AppleLocale zh_CN"
+          mkdir -p shots music
+          # 几首带封面和标签的本地歌，让曲库有东西可看
+          i=0
+          for spec in "晴天|林一|夏日专辑" "远方|林一|夏日专辑" "夜航|陈默|夜航" "一首名字特别特别长用来看会不会挤坏排版的歌|陈默 / 林一 / 某某乐队|一张名字也很长的专辑用来测试截断" "Morning Light|The Band|Sunrise"; do
+            i=$((i+1)); IFS='|' read -r T A B <<< "$spec"
+            ffmpeg -loglevel error -y -f lavfi -i "color=c=0x$((i*13+20))$((99-i*11))$((i*9+40)):s=600x600" -frames:v 1 "music/c$i.jpg"
+            ffmpeg -loglevel error -y -f lavfi -i "sine=frequency=$((200+i*60)):duration=$((20+i*7))" -i "music/c$i.jpg" -map 0 -map 1 -c:a aac -c:v mjpeg -disposition:v attached_pic \
+              -metadata title="$T" -metadata artist="$A" -metadata album="$B" "music/$i.m4a"
           done
-          xcrun simctl spawn "$DEVICE" log show --last 3m --predicate 'process == "Klang"' --style compact > app.log 2>&1 || true
+
+          boot() { xcrun simctl boot "$1"; xcrun simctl bootstatus "$1" -b; xcrun simctl install "$1" "$APP"
+            D=$(xcrun simctl get_app_container "$1" $ID data); mkdir -p "$D/Documents/专辑文件夹"; cp music/[123].m4a "$D/Documents/"; cp music/[45].m4a "$D/Documents/专辑文件夹/"; }
+          shot() { # 设备 文件名 页面 等待秒数 其他参数
+            local dev=$1 name=$2 screen=$3 wait=$4; shift 4
+            xcrun simctl terminate "$dev" $ID 2>/dev/null || true
+            xcrun simctl launch "$dev" $ID -debugScreen "$screen" $ZH "$@" > /dev/null
+            sleep "$wait"
+            xcrun simctl io "$dev" screenshot "shots/$name.png" > /dev/null 2>&1
+            if ! xcrun simctl spawn "$dev" launchctl list | grep -q $ID; then echo "::error::crashed on $name"; echo "$name" >> shots/crashed.txt; fi; }
+          waitdone() { for _ in $(seq 1 "$1"); do grep -q '^DONE' "$2" 2>/dev/null && break; sleep 5; done; cat "$2"; }
+
+          DEVICE=$(xcrun simctl list devices available -j | python3 -c "import json,sys; d=json.load(sys.stdin)['devices']; print(next(x['udid'] for k,v in sorted(d.items(), reverse=True) if 'iOS' in k for x in v if x['name'].startswith('iPhone')))")
+          boot "$DEVICE"
+          DATA=$(xcrun simctl get_app_container "$DEVICE" $ID data)
+          T="$DATA/Library/Application Support/selftest.txt"
+
+          shot "$DEVICE" 00-home home 14
+          xcrun simctl terminate "$DEVICE" $ID || true
+          xcrun simctl launch "$DEVICE" $ID -debugScreen selftest $ZH
+          waitdone 100 "$T"; cp "$T" shots/selftest.txt
+          xcrun simctl io "$DEVICE" screenshot shots/01-after-selftest.png
+          rm -f "$T"
+          shot "$DEVICE" 02-resume resume 4
+          waitdone 8 "$T"; cp "$T" shots/resume.txt || true
+
+          shot "$DEVICE" 03-home home 10
+          shot "$DEVICE" 04-search search 8
+          shot "$DEVICE" 05-searchresult searchresult 10
+          shot "$DEVICE" 06-me me 7
+          n=10
+          for t in playlists songs artists albums folders; do n=$((n+1)); shot "$DEVICE" "$n-lib-$t" library 6 -library_default_view $t; done
+          n=20
+          for s in settings account playback lyricsettings appearance storage downloads stats effects; do n=$((n+1)); shot "$DEVICE" "$n-$s" $s 6; done
+          shot "$DEVICE" 31-playlist playlist 14
+          shot "$DEVICE" 32-nowplaying nowplaying 16
+          shot "$DEVICE" 33-lyrics lyrics 16
+          shot "$DEVICE" 34-queue queue 16
+          shot "$DEVICE" 35-biliplay biliplay 16
+          for s in home me settings; do shot "$DEVICE" "40-dark-$s" $s 8 -theme_mode dark; done
+          shot "$DEVICE" 41-dark-library library 7 -theme_mode dark -library_default_view albums
+          xcrun simctl ui "$DEVICE" content_size accessibility-medium
+          for s in home me settings nowplaying; do shot "$DEVICE" "50-bigtext-$s" $s 14; done
+          shot "$DEVICE" 51-bigtext-library library 7 -library_default_view songs
+          xcrun simctl shutdown "$DEVICE"
+
+          # 小屏
+          RT=$(xcrun simctl list runtimes -j | python3 -c "import json,sys; r=[x for x in json.load(sys.stdin)['runtimes'] if x['platform']=='iOS' and x['isAvailable']]; print(sorted(r,key=lambda x:[int(p) for p in x['version'].split('.')])[-1]['identifier'])")
+          SMALL=$(xcrun simctl create small com.apple.CoreSimulator.SimDeviceType.iPhone-SE-3rd-generation "$RT" || true)
+          if [ -n "$SMALL" ]; then
+            boot "$SMALL"
+            for s in home me settings; do shot "$SMALL" "60-small-$s" $s 14; done
+            shot "$SMALL" 61-small-nowplaying nowplaying 18
+            shot "$SMALL" 62-small-lyrics lyrics 18
+            shot "$SMALL" 63-small-library library 8 -library_default_view songs
+          fi
           find ~/Library/Logs/DiagnosticReports -name 'Klang*' -exec cp {} shots/ \; 2>/dev/null || true
-          test -z "$FAILED"
+          for f in shots/*.png; do sips -Z 1100 "$f" > /dev/null; done
+          test ! -e shots/crashed.txt
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: simulator-shots
-          path: |
-            shots
-            app.log
+          path: shots

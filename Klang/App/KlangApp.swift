@@ -45,28 +45,9 @@ struct RootView: View {
         }
         .task {
             HighRefresh.apply(app.settings.forceHighRefresh)
-            // 自动化截图用：启动参数 -debugScreen 直接打开某个页面
-            switch UserDefaults.standard.string(forKey: "debugScreen") {
-            case "search": app.tab = .search
-            case "me": app.tab = .me
-            case "library": app.tab = .library
-            case "effects": app.tab = .me; app.push(.effects)
-            case "settings": app.tab = .me; app.push(.settings)
-            case "bililogin": app.tab = .me; app.push(.login(.bili))
-            case "biliplay":
-                try? await Task.sleep(nanoseconds: 6_000_000_000)
-                if let songs = app.home.biliHot.value, !songs.isEmpty {
-                    app.play(songs, 0)
-                    app.nowPlayingOpen = true
-                }
-            case "nowplaying", "lyrics":
-                try? await Task.sleep(nanoseconds: 6_000_000_000)
-                if let songs = app.home.newSongs.value, !songs.isEmpty {
-                    app.play(songs, 0)
-                    app.nowPlayingOpen = true
-                }
-            default: break
-            }
+            #if DEBUG
+            await DebugHarness.open(app)
+            #endif
         }
     }
 

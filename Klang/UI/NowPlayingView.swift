@@ -45,6 +45,9 @@ struct NowPlayingView: View {
         .task {
             try? await Task.sleep(nanoseconds: 500_000_000)
             settled = true
+            #if DEBUG
+            if DebugHarness.screen == "queue" { queueSheet = true }
+            #endif
         }
         .task(id: song?.key) {
             guard app.settings.coverTheme, let song else { palette = .default; return }
@@ -211,7 +214,7 @@ struct NowPlayingView: View {
                     .containerRelativeFrame(.horizontal)
                     .id(0)
                 Group {
-                    if settled || page == 1 { LyricsPane() } else { Color.clear }
+                    if settled || page == 1 { LyricsPane(visible: page == 1) } else { Color.clear }
                 }
                 .padding(.horizontal, 20)
                 .containerRelativeFrame(.horizontal)

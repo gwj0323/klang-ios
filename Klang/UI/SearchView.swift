@@ -81,6 +81,9 @@ struct SearchView: View {
             suggestions = Array(s.prefix(8))
         }
         .onChange(of: tab) { _, _ in loadTab() }
+        #if DEBUG
+        .task { if DebugHarness.screen == "searchresult" { submit("周杰伦") } }
+        #endif
     }
 
     @ViewBuilder
@@ -205,7 +208,7 @@ struct SearchView: View {
             guard force || songs.value == nil else { return }
             songs = .loading
             if src == .local {
-                songs = .done(app.localSongs.filter {
+                songs = .done(app.librarySongs.filter {
                     $0.title.localizedCaseInsensitiveContains(kw) || $0.artist.localizedCaseInsensitiveContains(kw) || $0.album.localizedCaseInsensitiveContains(kw)
                 })
                 return

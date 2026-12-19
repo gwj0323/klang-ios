@@ -25,11 +25,13 @@ final class StableLineIndex {
 /// 歌词页：当前句居中偏上、自动滚动；手动滑动后 3 秒内不跟随；点一句跳过去，长按对齐。
 struct LyricsPane: View {
     @Environment(AppModel.self) private var app
+    /// 停在封面页时歌词页看不见：放慢刷新省电，只保持当前句大致对得上
+    var visible = true
 
     var body: some View {
         switch app.lyrics {
         case .ready(let lines):
-            SyncedLyrics(lines: lines)
+            SyncedLyrics(lines: lines, visible: visible)
         case .loading:
             Text("正在查找歌词…").font(.headline).foregroundStyle(.white.opacity(0.7)).frame(maxWidth: .infinity, maxHeight: .infinity)
         default:
@@ -41,6 +43,7 @@ struct LyricsPane: View {
 private struct SyncedLyrics: View {
     @Environment(AppModel.self) private var app
     var lines: [LyricLine]
+    var visible: Bool
     @State private var stable = StableLineIndex()
     @State private var userScrollAt = Date.distantPast
     @State private var active = -1
@@ -52,7 +55,7 @@ private struct SyncedLyrics: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         Color.clear.frame(height: geo.size.height * 0.3)
                         ForEach(Array(lines.enumerated()), id: \.offset) { i, line in
-                            LyricRow(line: line, index: i, active: active)
+                            LyricRow(line: line, index: i, active: active, visible: visible)
                                 .id(i)
                                 .onTapGesture { app.player.seek(to: max(0, line.timeMs - app.lyricOffset)) }
                                 .onLongPressGesture { app.alignLyricLine(line) }
@@ -87,7 +90,7 @@ private struct SyncedLyrics: View {
         }
         // 每帧刷新播放位置：只有当前句会用到逐帧进度（逐字点亮），其它行只看下标
         .background(
-            TimelineView(.animation) { ctx in
+            TimelineView(.animation(minimumInterval: visible ? nil : 0.5)) { ctx in
                 Color.clear.onChange(of: ctx.date) { _, _ in
                     let pos = app.player.positionMs + app.lyricOffset
                     let a = stable.update(LrcParser.activeIndex(lines, pos), pos)
@@ -103,13 +106,14 @@ private struct LyricRow: View {
     var line: LyricLine
     var index: Int
     var active: Int
+    var visible: Bool
 
     var body: some View {
         let isActive = index == active
         let distance = active < 0 ? 3 : abs(index - active)
         VStack(alignment: .leading, spacing: 4) {
             if let words = line.words, !words.isEmpty, isActive {
-                TimelineView(.animation) { _ in
+                TimelineView(.animation(minimumInterval: visible ? nil : 0.5)) { _ in
                     KaraokeLine(words: words, positionMs: app.player.positionMs + app.lyricOffset)
                 }
             } else {

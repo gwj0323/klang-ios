@@ -117,7 +117,7 @@ final class Player {
               let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
         if type == .ended {
             let opts = (n.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt).map(AVAudioSession.InterruptionOptions.init) ?? []
-            if opts.contains(.shouldResume) && wantPlay { player.play() }
+            if opts.contains(.shouldResume) && wantPlay { player.rate = speed }
         }
     }
 
@@ -264,6 +264,8 @@ final class Player {
     }
 
     func seek(to ms: Int64) {
+        // 重启后还没点播放：先记下位置，点播放时从这里开始
+        if player.currentItem == nil { pendingResume = max(0, ms); saveState(); return }
         player.seek(to: CMTime(value: max(0, ms), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
             Task { @MainActor in self?.updateNowPlayingTime() }
         }
@@ -469,6 +471,10 @@ final class Player {
         let song = queue[i]
         onSongChange?(previous, song, listened)
         waitingForMore = false
+        // 刚点了暂停还在淡出时切歌：淡出结束会再暂停一次，得先取消，否则新歌放不出来
+        fadeTask?.cancel()
+        player.volume = 1
+        pendingResume = 0
         // 快到队尾就让外部补歌。放在这里，手动切歌、点队列里的歌、自然放完都会走到
         if (order.count - 1 - (order.firstIndex(of: i) ?? 0)) < (fmActive ? 2 : 1) { onNearEnd?(song) }
         wantPlay = autoplay
