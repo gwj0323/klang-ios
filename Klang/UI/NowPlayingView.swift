@@ -5,8 +5,7 @@ import SwiftUI
 struct NowPlayingView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.dismiss) private var dismiss
-    // 自动化测试：-debugScreen lyrics 直接打开歌词页
-    @State private var page = UserDefaults.standard.string(forKey: "debugScreen") == "lyrics" ? 1 : 0
+    @State private var page = 0
     @State private var palette = CoverPalette.default
     @State private var queueSheet = false
     @State private var commentsSheet = false
@@ -36,6 +35,8 @@ struct NowPlayingView: View {
                 bottomRow
             }
             .foregroundStyle(.white)
+            // 这一页各行高度固定，字号放大到这里为止，再大会叠在一起
+            .dynamicTypeSize(...DynamicTypeSize.xLarge)
         }
         .modifier(SwipeDownDismiss(onLyrics: page == 1) { dismiss() })
         .onAppear {
@@ -47,6 +48,7 @@ struct NowPlayingView: View {
             settled = true
             #if DEBUG
             if DebugHarness.screen == "queue" { queueSheet = true }
+            if DebugHarness.screen == "lyrics" { withAnimation { page = 1 } }
             #endif
         }
         .task(id: song?.key) {
@@ -253,7 +255,7 @@ struct NowPlayingView: View {
                         .onTapGesture {
                             if let s = song, !s.isLocal, !s.artist.isBlank { app.openArtistByName(s) }
                         }
-                    if let a = song?.album, !a.isEmpty {
+                    if let a = song?.album, !a.isEmpty, a != song?.artist {
                         Text(" · ").foregroundStyle(.white.opacity(0.5))
                         Text(a).foregroundStyle(.white.opacity(0.6)).lineLimit(1)
                             .onTapGesture {
@@ -585,6 +587,7 @@ struct QueueSheet: View {
     var body: some View {
         let p = app.player
         NavigationStack {
+            ScrollViewReader { proxy in
             List {
                 ForEach(Array(p.queue.enumerated()), id: \.offset) { i, s in
                     HStack(spacing: 12) {
@@ -604,6 +607,9 @@ struct QueueSheet: View {
                 .onMove { from, to in
                     if let f = from.first { p.move(from: f, to: to > f ? to - 1 : to) }
                 }
+            }
+            // 打开就停在正在放的那首
+            .onAppear { proxy.scrollTo(p.index, anchor: .top) }
             }
             .navigationTitle("播放队列 · \(p.queue.count) 首")
             .navigationBarTitleDisplayMode(.inline)

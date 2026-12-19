@@ -95,6 +95,8 @@ final class Player {
 
     // MARK: 音频会话
 
+    @ObservationIgnored private var sessionObserved = false
+
     func configureSession() {
         let s = AVAudioSession.sharedInstance()
         let mix = Settings.shared.mixWithOthers
@@ -104,6 +106,9 @@ final class Player {
             // longFormAudio：隔空播放按“音乐”App 的方式走，选 HomePod 后系统提示音不跟着过去
             do { try s.setCategory(.playback, mode: .default, policy: .longFormAudio) } catch { try? s.setCategory(.playback, mode: .default) }
         }
+        // 改设置时会再进来一次，监听只加一遍
+        guard !sessionObserved else { return }
+        sessionObserved = true
         NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: s, queue: .main) { [weak self] n in
             MainActor.assumeIsolated { self?.handleInterruption(n) }
         }
@@ -259,6 +264,8 @@ final class Player {
 
     /// 当前播放位置（毫秒）。直接问播放器，逐字歌词每帧调用。
     var positionMs: Int64 {
+        // 跳转完成前播放器报的还是旧位置，先按目标算，进度条和歌词不会往回闪
+        if let s = seekingTo { return s.ms }
         let t = player.currentTime()
         return t.isNumeric ? Int64(t.seconds * 1000) : 0
     }
@@ -266,10 +273,17 @@ final class Player {
     func seek(to ms: Int64) {
         // 重启后还没点播放：先记下位置，点播放时从这里开始
         if player.currentItem == nil { pendingResume = max(0, ms); saveState(); return }
+        let id = UUID()
+        seekingTo = (id, max(0, ms))
         player.seek(to: CMTime(value: max(0, ms), timescale: 1000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
-            Task { @MainActor in self?.updateNowPlayingTime() }
+            Task { @MainActor in
+                guard let self else { return }
+                if self.seekingTo?.id == id { self.seekingTo = nil }
+                self.updateNowPlayingTime()
+            }
         }
     }
+    @ObservationIgnored private var seekingTo: (id: UUID, ms: Int64)?
 
     // MARK: 队列操作
 
@@ -475,6 +489,7 @@ final class Player {
         fadeTask?.cancel()
         player.volume = 1
         pendingResume = 0
+        seekingTo = nil
         // 快到队尾就让外部补歌。放在这里，手动切歌、点队列里的歌、自然放完都会走到
         if (order.count - 1 - (order.firstIndex(of: i) ?? 0)) < (fmActive ? 2 : 1) { onNearEnd?(song) }
         wantPlay = autoplay
@@ -550,7 +565,7 @@ final class Player {
         endObserver = NotificationCenter.default.addObserver(forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.trackEnded() }
         }
-        observers.append(item.observe(\.status, options: [.new]) { [weak self] it, _ in
+        itemObserver = item.observe(\.status, options: [.new]) { [weak self] it, _ in
             let status = it.status
             let err = it.error?.localizedDescription
             let dur = it.duration
@@ -573,8 +588,10 @@ final class Player {
                     self.updateNowPlaying()
                 }
             }
-        })
+        }
     }
+    /// 只盯当前这首，换歌时旧的自动作废
+    @ObservationIgnored private var itemObserver: NSKeyValueObservation?
 
     private func trackEnded() {
         if stopAfterCurrent {

@@ -50,7 +50,8 @@ struct Song: Codable, Hashable {
     var isLocal: Bool { source == .local }
 
     var artistText: String { artist.isEmpty ? "未知歌手" : artist }
-    var subtitle: String { [artistText, album].filter { !$0.isEmpty }.joined(separator: " · ") }
+    /// 专辑和歌手同名时只写一遍（B站的“专辑”填的就是 UP 主）
+    var subtitle: String { album.isEmpty || album == artist ? artistText : "\(artistText) · \(album)" }
 }
 
 struct CloudPlaylist: Codable, Hashable {

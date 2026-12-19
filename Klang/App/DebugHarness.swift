@@ -84,7 +84,8 @@ enum DebugHarness {
         p.seek(to: target)
         let right = p.positionMs
         await sleep(0.1)
-        log("INFO seek target=\(target) right-after=\(right) 100ms=\(p.positionMs)")
+        check("position does not jump back on seek", right >= target && p.positionMs >= target, "target=\(target) right-after=\(right) 100ms=\(p.positionMs)")
+        check("current song in recents", app.recent.first?.key == p.current?.key)
         t = await until(20) { playing(target + 1500) }
         check("seek to middle", t != nil, "\(t ?? -1)s \(state())")
 

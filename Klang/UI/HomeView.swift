@@ -139,7 +139,7 @@ struct HomeView: View {
             Text("登录以查看每日推荐").font(.subheadline.weight(.semibold))
             HStack {
                 ForEach([SongSource.netease, .qq, .bili], id: \.self) { s in
-                    Button(s.label) { app.push(.login(s)) }
+                    Button { app.push(.login(s)) } label: { Text(s.label).lineLimit(1).minimumScaleFactor(0.6) }
                         .buttonStyle(.bordered)
                         .tint(ServiceStyle.color(s))
                 }

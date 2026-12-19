@@ -213,8 +213,8 @@ struct LibraryView: View {
         let list = sorted(filtered)
         VStack(spacing: 12) {
             HStack(spacing: 12) {
-                Button { app.play(list, 0) } label: { Label("播放", systemImage: "play.fill").frame(maxWidth: .infinity) }
-                Button { app.player.shuffleAll(list) } label: { Label("随机播放", systemImage: "shuffle").frame(maxWidth: .infinity) }
+                Button { app.play(list, 0) } label: { playLabel("播放", "play.fill") }
+                Button { app.player.shuffleAll(list) } label: { playLabel("随机播放", "shuffle") }
             }
             .buttonStyle(.bordered)
             .controlSize(.large)
@@ -227,7 +227,7 @@ struct LibraryView: View {
                         ForEach(SortMode.allCases, id: \.self) { Text($0.label).tag($0) }
                     }
                 } label: {
-                    Label(sort.label, systemImage: "arrow.up.arrow.down")
+                    HStack(spacing: 4) { Image(systemName: "arrow.up.arrow.down"); Text(sort.label) }
                 }
             }
             .font(.subheadline)
@@ -241,6 +241,15 @@ struct LibraryView: View {
                     Button(role: .destructive) { app.deleteFromLibrary(s) } label: { Label("删除", systemImage: "trash") }
                 }
         }
+    }
+
+    /// 列表里的 Label 图标和文字隔得很开，这里自己排
+    private func playLabel(_ title: String, _ icon: String) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: icon)
+            Text(title).lineLimit(1).minimumScaleFactor(0.6)
+        }
+        .frame(maxWidth: .infinity)
     }
 
     private func sorted(_ list: [Song]) -> [Song] {
@@ -261,14 +270,15 @@ struct LibraryView: View {
         var cover: String? { songs.first { $0.coverUrl != nil }?.coverUrl }
     }
 
-    private func groups(_ by: (Song) -> String) -> [SongGroup] {
-        Dictionary(grouping: filtered, by: by)
+    private func groups(_ songs: [Song]? = nil, _ by: (Song) -> String) -> [SongGroup] {
+        Dictionary(grouping: songs ?? filtered, by: by)
             .map { SongGroup(id: $0.key, songs: $0.value) }
             .sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
     }
 
     private var albumsContent: some View {
-        let list = groups { $0.album.isBlank ? "未知专辑" : $0.album }
+        // B站视频没有专辑，那一栏填的是 UP 主，不放进来
+        let list = groups(filtered.filter { !($0.source == .bili && $0.album == $0.artist) }) { $0.album.isBlank ? "未知专辑" : $0.album }
         return grid {
             ForEach(list) { g in
                 let artist = g.songs.first?.artist ?? ""

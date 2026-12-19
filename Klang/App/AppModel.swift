@@ -262,7 +262,10 @@ final class AppModel {
             let done = prev.durationMs > 0 && Double(listenedMs) >= Double(prev.durationMs) * 0.8
             Task {
                 await history.append(PlayRecord(song: prev, atMs: Int64(Date().timeIntervalSince1970 * 1000), listenedMs: listenedMs, completed: done))
-                recent = await history.recentSongs()
+                var list = await history.recentSongs()
+                // 正在放的这首还没写进记录，补在最前面
+                if let cur = player.current { list.removeAll { $0.key == cur.key }; list.insert(cur, at: 0) }
+                recent = list
             }
         }
         player.lyricLine = nil

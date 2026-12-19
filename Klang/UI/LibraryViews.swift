@@ -195,7 +195,7 @@ struct StorageView: View {
             Section("下载") {
                 Toggle("只在 Wi-Fi 下下载", isOn: $s.downloadWifiOnly)
                 Toggle("始终下载无损", isOn: $s.downloadQualityLossless)
-                NavRow(title: "下载管理", value: loaded ? formatBytes(usage.downloads) : nil) { app.push(.downloads) }
+                NavRow(title: "下载管理", value: app.downloads.items.isEmpty ? nil : formatBytes(app.downloads.totalBytes)) { app.push(.downloads) }
             }
             Section {
                 Picker("缓存上限", selection: Binding(get: { app.settings.cacheLimitMb }, set: { app.settings.cacheLimitMb = $0 })) {

@@ -106,7 +106,8 @@ struct SongRow: View {
             Menu {
                 SongMenuItems(song: song, onRemove: onRemove)
             } label: {
-                Image(systemName: "ellipsis").foregroundStyle(.secondary).frame(width: 32, height: 40).contentShape(Rectangle())
+                // 菜单里 .secondary 会变成淡化的强调色，要指定灰色
+                Image(systemName: "ellipsis").foregroundStyle(Color(.secondaryLabel)).frame(width: 32, height: 40).contentShape(Rectangle())
             }
         }
         .padding(.leading, 16)
