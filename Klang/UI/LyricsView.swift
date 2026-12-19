@@ -63,7 +63,7 @@ private struct SyncedLyrics: View {
                         Color.clear.frame(height: geo.size.height * 0.7)
                     }
                 }
-                .simultaneousGesture(DragGesture().onChanged { _ in userScrollAt = Date() })
+                .modifier(OnUserScroll { userScrollAt = Date() })
                 .mask(
                     LinearGradient(stops: [
                         .init(color: .clear, location: 0),
@@ -98,6 +98,21 @@ private struct SyncedLyrics: View {
                 }
             }
         )
+    }
+}
+
+/// 用户手动滚动时通知。iOS 18 起读滚动状态，不另加拖动手势：加了会抢走左右翻页，划不回封面。
+private struct OnUserScroll: ViewModifier {
+    var action: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { old, new in
+                if new == .interacting || old == .interacting || old == .decelerating { action() }
+            }
+        } else {
+            content.simultaneousGesture(DragGesture().onChanged { _ in action() })
+        }
     }
 }
 

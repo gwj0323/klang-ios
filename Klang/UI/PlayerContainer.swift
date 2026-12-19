@@ -29,9 +29,6 @@ struct PlayerContainer: View {
     @State private var progress: Double = 0
     @State private var dragY: CGFloat = 0
     @State private var moving = true
-    /// 这次拖动的方向：nil 还没定，true 是往下拖播放页，false 是别的（翻页、拖进度）
-    @State private var pulling: Bool?
-    @GestureState private var touching = false
 
     var body: some View {
         GeometryReader { g in
@@ -41,16 +38,14 @@ struct PlayerContainer: View {
                        mini: startRect(size, i), miniArt: app.transition.miniArt, outerScheme: outerScheme)
                 .ignoresSafeArea()
         }
-        .simultaneousGesture(drag)
-        .onChange(of: touching) { _, on in
-            // 手势被系统中断时不会有“松手”，这里把页面放回去
-            guard !on else { return }
-            Task { @MainActor in
-                await Task.yield()
-                if pulling == true { settleBack() }
-                pulling = nil
-            }
-        }
+        .modifier(PullDown(
+            canBegin: { start in !moving && app.nowPlayingOpen && !(app.transition.onLyrics && app.transition.pager.contains(start)) },
+            onMove: { dragY = max(0, $0) },
+            onEnd: { velocity in
+                if dragY > 170 || velocity > 900 { app.nowPlayingOpen = false } else { settleBack() }
+            },
+            onCancel: { settleBack() }
+        ))
         .onAppear {
             Task { @MainActor in
                 // 等第一次排版完，知道大封面在哪再动
@@ -95,23 +90,82 @@ struct PlayerContainer: View {
     private func settleBack() {
         withAnimation(.spring(duration: 0.35, bounce: 0.1)) { dragY = 0 }
     }
+}
 
-    private var drag: some Gesture {
-        DragGesture(minimumDistance: 8, coordinateSpace: .global)
-            .updating($touching) { _, s, _ in s = true }
-            .onChanged { v in
-                if pulling == nil {
-                    guard !moving else { pulling = false; return }
-                    let blocked = app.transition.onLyrics && app.transition.pager.contains(v.startLocation)
-                    pulling = !blocked && v.translation.height > 0 && v.translation.height > abs(v.translation.width) * 1.2
-                }
-                if pulling == true { dragY = max(0, v.translation.height - 8) }
-            }
-            .onEnded { v in
-                defer { pulling = nil }
-                guard pulling == true else { return }
-                if dragY > 170 || v.velocity.height > 900 { app.nowPlayingOpen = false } else { settleBack() }
-            }
+/// 下拉手势。iOS 18 起用 UIKit 的拖动手势：方向不是往下就根本不开始，左右翻页、滚动歌词不受影响。
+private struct PullDown: ViewModifier {
+    var canBegin: (CGPoint) -> Bool
+    var onMove: (CGFloat) -> Void
+    var onEnd: (CGFloat) -> Void
+    var onCancel: () -> Void
+
+    /// iOS 17 用：这次拖动是不是往下拉，nil 还没定
+    @State private var pulling: Bool?
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.gesture(PullDownPan(canBegin: canBegin, onMove: onMove, onEnd: onEnd, onCancel: onCancel))
+        } else {
+            content.simultaneousGesture(
+                DragGesture(minimumDistance: 8, coordinateSpace: .global)
+                    .onChanged { v in
+                        if pulling == nil {
+                            pulling = v.translation.height > abs(v.translation.width) * 1.2 && canBegin(v.startLocation)
+                        }
+                        if pulling == true { onMove(v.translation.height - 8) }
+                    }
+                    .onEnded { v in
+                        if pulling == true { onEnd(v.velocity.height) }
+                        pulling = nil
+                    }
+            )
+        }
+    }
+}
+
+@available(iOS 18.0, *)
+private struct PullDownPan: UIGestureRecognizerRepresentable {
+    var canBegin: (CGPoint) -> Bool
+    var onMove: (CGFloat) -> Void
+    var onEnd: (CGFloat) -> Void
+    var onCancel: () -> Void
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var canBegin: (CGPoint) -> Bool = { _ in false }
+
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard let pan = g as? UIPanGestureRecognizer else { return false }
+            let v = pan.velocity(in: nil), t = pan.translation(in: nil), p = pan.location(in: nil)
+            return v.y > 0 && v.y > abs(v.x) * 1.2 && canBegin(CGPoint(x: p.x - t.x, y: p.y - t.y))
+        }
+
+        /// 翻页和滚动先等这边判断方向；不是往下拉会立刻让给它们
+        func gestureRecognizer(_ g: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+            other.view is UIScrollView && other is UIPanGestureRecognizer
+        }
+    }
+
+    func makeCoordinator(converter: CoordinateSpaceConverter) -> Coordinator { Coordinator() }
+
+    func makeUIGestureRecognizer(context: Context) -> UIPanGestureRecognizer {
+        let g = UIPanGestureRecognizer()
+        g.maximumNumberOfTouches = 1
+        context.coordinator.canBegin = canBegin
+        g.delegate = context.coordinator
+        return g
+    }
+
+    func updateUIGestureRecognizer(_ g: UIPanGestureRecognizer, context: Context) {
+        context.coordinator.canBegin = canBegin
+    }
+
+    func handleUIGestureRecognizerAction(_ g: UIPanGestureRecognizer, context: Context) {
+        switch g.state {
+        case .began, .changed: onMove(g.translation(in: nil).y)
+        case .ended: onEnd(g.velocity(in: nil).y)
+        case .cancelled, .failed: onCancel()
+        default: break
+        }
     }
 }
 
