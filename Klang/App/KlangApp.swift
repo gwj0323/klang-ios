@@ -69,10 +69,14 @@ struct RootView: View {
         }
     }
 
-    /// 从底部滑上来（和“音乐”App 一样）。
-    /// 不用放大转场：它是把迷你条上的小封面快照和整页交叉淡入，两张封面重叠的那一下看起来像闪了一下。
+    /// 和“音乐”App 一样：整条迷你播放条展开成播放页，关闭时缩回去。
+    @ViewBuilder
     private var nowPlaying: some View {
-        NowPlayingView()
+        if #available(iOS 18.0, *) {
+            NowPlayingView().navigationTransition(.zoom(sourceID: "miniplayer", in: coverNS))
+        } else {
+            NowPlayingView()
+        }
     }
 
     @ViewBuilder
@@ -183,9 +187,18 @@ struct MiniPlayer: View {
     @State private var dragX: CGFloat = 0
 
     var body: some View {
+        // 转场的起点是整条播放条，不只是小封面
+        if #available(iOS 18.0, *) {
+            bar.matchedTransitionSource(id: "miniplayer", in: coverNS)
+        } else {
+            bar
+        }
+    }
+
+    private var bar: some View {
         let p = app.player
-        HStack(spacing: 10) {
-            cover(p.current)
+        return HStack(spacing: 10) {
+            Artwork(song: p.current, size: 40, cornerRadius: 8).frame(width: 40, height: 40)
             VStack(alignment: .leading, spacing: 1) {
                 Text(p.current?.title ?? "").font(.subheadline.weight(.semibold)).lineLimit(1)
                 Text(p.current?.artistText ?? "").font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -216,15 +229,5 @@ struct MiniPlayer: View {
                     withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) { dragX = 0 }
                 }
         )
-    }
-
-    @ViewBuilder
-    private func cover(_ s: Song?) -> some View {
-        let art = Artwork(song: s, size: 40, cornerRadius: 8).frame(width: 40, height: 40)
-        if #available(iOS 18.0, *) {
-            art.matchedTransitionSource(id: "cover", in: coverNS)
-        } else {
-            art
-        }
     }
 }

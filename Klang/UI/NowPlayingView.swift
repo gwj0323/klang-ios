@@ -14,7 +14,6 @@ struct NowPlayingView: View {
     @State private var effectsSheet = false
     @State private var shareSheet = false
     @State private var qualitySong: Song?
-    @State private var dragY: CGFloat = 0
     /// 打开动画结束前只画轻的东西（静止背景、不建歌词页），动画不掉帧
     @State private var settled = false
 
@@ -27,14 +26,7 @@ struct NowPlayingView: View {
 
             VStack(spacing: 0) {
                 topBar(song)
-                TabView(selection: $page) {
-                    coverPage(song).tag(0)
-                    Group {
-                        if settled || page == 1 { LyricsPane() } else { Color.clear }
-                    }
-                    .padding(.horizontal, 20).tag(1)
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
+                pager(song)
 
                 titleRow(song)
                 SeekBar()
@@ -44,7 +36,7 @@ struct NowPlayingView: View {
             }
             .foregroundStyle(.white)
         }
-        .modifier(LegacyDragDismiss(dragY: $dragY) { dismiss() })
+        .modifier(SwipeDownDismiss(onLyrics: page == 1) { dismiss() })
         .onAppear {
             // 取色在切歌时就做好了，打开时直接用，不在动画过程中再算再渐变
             palette = app.settings.coverTheme ? (PaletteCache.get(song?.coverUrl) ?? .default) : .default
@@ -209,6 +201,28 @@ struct NowPlayingView: View {
         })
     }
 
+    /// 封面 / 歌词左右翻页。
+    /// 不用 TabView(.page)：它在内容变化时（歌词加载好、切歌）会把整页淡出再淡入，封面会灰一下。
+    private func pager(_ song: Song?) -> some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 0) {
+                coverPage(song)
+                    .containerRelativeFrame(.horizontal)
+                    .id(0)
+                Group {
+                    if settled || page == 1 { LyricsPane() } else { Color.clear }
+                }
+                .padding(.horizontal, 20)
+                .containerRelativeFrame(.horizontal)
+                .id(1)
+            }
+            .scrollTargetLayout()
+        }
+        .scrollTargetBehavior(.paging)
+        .scrollPosition(id: Binding<Int?>(get: { page }, set: { if let v = $0 { page = v } }))
+        .frame(maxHeight: .infinity)
+    }
+
     private func coverPage(_ song: Song?) -> some View {
         VStack(spacing: 24) {
             Spacer(minLength: 24)
@@ -370,31 +384,28 @@ private struct CrossfadeCover: View {
     }
 }
 
-/// 下滑关闭播放页：跟手下移，同时缩小并加圆角，松手按距离和速度决定关不关。
-private struct LegacyDragDismiss: ViewModifier {
-    @Binding var dragY: CGFloat
+/// 下滑关闭播放页。
+/// iOS 18 起封面页用系统放大转场自带的手势，跟手缩回迷你播放条。
+/// 歌词页要关掉它：它把从左往右的横滑也当成关闭，会划不回封面；这时改为在歌词以外的地方下滑，松手后收起。
+/// iOS 17 没有放大转场，两页都是松手后收起。
+private struct SwipeDownDismiss: ViewModifier {
+    var onLyrics: Bool
     var onDismiss: () -> Void
 
+    private var ownGesture: Bool {
+        if #available(iOS 18.0, *) { return onLyrics }
+        return true
+    }
+
     func body(content: Content) -> some View {
-        let progress = min(1, max(0, dragY / 600))
-        return content
-            .interactiveDismissDisabled()
-            // 不加 clipShape：会把伸进状态栏和底部的背景裁掉，上下出现黑边
-            .scaleEffect(1 - 0.12 * progress, anchor: .top)
-            .offset(y: dragY * 0.85)
-            // 用 .gesture 而不是 simultaneousGesture：歌词页里上下滑是滚动歌词，不该拖动整页
+        content
+            .interactiveDismissDisabled(onLyrics)
             .gesture(
-                DragGesture(minimumDistance: 20)
-                    .onChanged { v in
-                        if v.translation.height > 0 && abs(v.translation.height) > abs(v.translation.width) * 1.5 { dragY = v.translation.height }
-                    }
-                    .onEnded { v in
-                        if dragY > 0 && (v.translation.height > 140 || v.predictedEndTranslation.height > 380) {
-                            onDismiss()
-                        } else {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { dragY = 0 }
-                        }
-                    }
+                DragGesture(minimumDistance: 20).onEnded { v in
+                    let down = v.translation.height > 0 && v.translation.height > abs(v.translation.width) * 1.5
+                    if down && (v.translation.height > 100 || v.predictedEndTranslation.height > 300) { onDismiss() }
+                },
+                including: ownGesture ? .all : .subviews
             )
     }
 }
