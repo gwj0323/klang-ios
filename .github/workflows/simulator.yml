@@ -77,6 +77,7 @@ jobs:
           if [ "${{ inputs.opening_only }}" = "true" ]; then
             xcrun simctl launch "$DEVICE" $ID -debugScreen home $ZH; sleep 12
             xcrun simctl terminate "$DEVICE" $ID
+            shot "$DEVICE" 04-search search 20
             xcodebuild build-for-testing -project Klang.xcodeproj -scheme KlangUITests -destination "id=$DEVICE" -derivedDataPath build > uitest.log 2>&1 || { grep -E "error:" uitest.log | sort -u | head -20; exit 1; }
             xcrun simctl io "$DEVICE" recordVideo --codec h264 --force shots/opening.mp4 & REC=$!
             sleep 2

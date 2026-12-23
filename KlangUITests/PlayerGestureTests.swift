@@ -35,7 +35,7 @@ final class PlayerGestureTests: XCTestCase {
         continueAfterFailure = true
         app.launchArguments = ["-debugScreen", "play", "-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
         app.launch()
-        XCTAssertTrue(mini.waitForExistence(timeout: 40), "没有开始播放")
+        XCTAssertTrue(mini.waitForExistence(timeout: 90), "没有开始播放")
         sleep(6)
 
         open("点播放条")

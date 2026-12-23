@@ -121,7 +121,7 @@ final class AppModel {
         qqAccount = await qq.account
         biliAccount = await bili.account
         accountsLoaded = true
-        await listCache.pruneDaily(today: Self.today())
+        Task { await listCache.pruneDaily(today: Self.today()) }
         recent = await history.recentSongs()
         localSongs = await library.cached()
         if let s = player.current { loadLyrics(s) }
@@ -584,7 +584,8 @@ final class AppModel {
 
     /// 回到前台：隔天了就换成今天的推荐。
     func becameActive() {
-        if accountsLoaded, homeDay != Self.today() { refreshHome() }
+        // 刚启动还没加载过首页时不用管，启动流程自己会加载
+        if !homeDay.isEmpty, homeDay != Self.today() { refreshHome() }
     }
 
     func refreshHome() {
