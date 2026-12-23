@@ -253,9 +253,9 @@ actor NeteaseApi {
             }
             for await (i, p) in group { out[i] = p }
         }
-        let lists = out.compactMap { $0 }
-        if lists.isEmpty { throw Self.listFailed(nil) }
-        return lists
+        let got = out.compactMap { $0 }
+        if got.isEmpty { throw Self.listFailed(nil) }
+        return got
     }
 
     /// 服务器报错和“真的没有内容”要分开：报错时界面保留上次的列表。
