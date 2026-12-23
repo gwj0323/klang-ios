@@ -3,6 +3,36 @@ import AVFoundation
 import SwiftUI
 
 /// 模拟器自检用，只编进调试版：启动参数 -debugScreen 直接打开某个页面，或跑一遍播放流程。
+/// 假服务器：第一次只给一半就断线，之后按 Range 给剩下的。
+final class DroppingProtocol: URLProtocol {
+    nonisolated(unsafe) static var body = Data()
+    nonisolated(unsafe) static var ranges: [String] = []
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let all = Self.body
+        let range = request.value(forHTTPHeaderField: "Range")
+        Self.ranges.append(range ?? "-")
+        let from = range.flatMap { Int($0.replacingOccurrences(of: "bytes=", with: "").split(separator: "-").first ?? "") } ?? 0
+        var h = ["Content-Type": "audio/mp4", "Content-Length": "\(all.count - from)"]
+        if range != nil { h["Content-Range"] = "bytes \(from)-\(all.count - 1)/\(all.count)" }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: range == nil ? 200 : 206, httpVersion: "HTTP/1.1", headerFields: h)!, cacheStoragePolicy: .notAllowed)
+        if range == nil {
+            client?.urlProtocol(self, didLoad: all.prefix(all.count / 2))
+            // 稍等一下再断，让前半段先送到
+            DispatchQueue.global().asyncAfter(deadline: .now() + 0.5) { [self] in
+                client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+            }
+        } else {
+            client?.urlProtocol(self, didLoad: all.subdata(in: from..<all.count))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+}
+
 @MainActor
 enum DebugHarness {
     static var screen: String? { UserDefaults.standard.string(forKey: "debugScreen") }
@@ -144,6 +174,44 @@ enum DebugHarness {
         app.play([list[4]], 0)
         t = await until(15) { playing() }
         check("downloaded file plays", t != nil && (p.currentAsset as? AVURLAsset)?.url.isFileURL == true, state())
+
+        // 下到一半断线：应该从断的地方接着下，最后和原文件一模一样
+        if let f = app.downloads.fileFor(list[4].key), let whole = try? Data(contentsOf: f) {
+            DroppingProtocol.body = whole
+            DroppingProtocol.ranges = []
+            CachingLoader.testProtocol = DroppingProtocol.self
+            let l = CachingLoader(remote: URL(string: "https://test.invalid/a.m4a")!, headers: [:], key: "selftest|drop")
+            l.start()
+            t = await until(20) { AudioCache.file(for: "selftest|drop") != nil }
+            CachingLoader.testProtocol = nil
+            let got = AudioCache.file(for: "selftest|drop").flatMap { try? Data(contentsOf: $0) }
+            check("resume after connection drop", got == whole, "ranges=\(DroppingProtocol.ranges) size=\(got?.count ?? -1)/\(whole.count)")
+            l.cancel()
+        }
+
+        // 断网：几首都取不到地址时停下来，恢复后点播放能接着放
+        let resolver = p.resolver
+        p.resolver = { _ in nil }
+        p.play(list)
+        t = await until(10) { !p.isPlaying && !p.isBuffering && p.index == 4 }
+        await sleep(1)
+        check("stops after repeated failures", t != nil && p.index == 4 && !p.isPlaying, state())
+        p.resolver = resolver
+        p.resume()
+        t = await until(25) { playing() }
+        check("play works after failure", t != nil && p.index == 4, state())
+
+        // 取地址时点暂停，取到以后不能自己响
+        p.resolver = { s in await sleep(1.5); return await resolver?(s) }
+        p.play(list, startAt: 1)
+        await sleep(0.3)
+        p.pause()
+        await sleep(6)
+        check("pause while loading", !p.isPlaying && p.positionMs < 200, state())
+        p.resume()
+        t = await until(25) { playing() }
+        check("resume after that", t != nil, state())
+        p.resolver = resolver
 
         // 私人 FM 要登录，这里用假的补歌来源走同一套逻辑
         let old = p.onNearEnd

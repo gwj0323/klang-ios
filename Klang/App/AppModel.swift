@@ -121,6 +121,7 @@ final class AppModel {
         qqAccount = await qq.account
         biliAccount = await bili.account
         accountsLoaded = true
+        await listCache.pruneDaily(today: Self.today())
         recent = await history.recentSongs()
         localSongs = await library.cached()
         if let s = player.current { loadLyrics(s) }
@@ -138,8 +139,8 @@ final class AppModel {
         let acc = await netease.account
         let changed = acc != neteaseAccount
         neteaseAccount = acc
-        let liked = await netease.liked
-        neteaseLiked = liked ?? []
+        // 没取到（断网）时保留原来的，不把红心都清掉
+        if acc == nil { neteaseLiked = [] } else if let liked = await netease.liked { neteaseLiked = liked }
         if changed { refreshNeteaseHome() }
     }
 
@@ -242,7 +243,8 @@ final class AppModel {
                 if let s = await streamFor(cand), !s.trial {
                     altSource[song.key] = src
                     setAudioVersion(song, alt: cand, shiftMs: 0)
-                    showToast("已改用\(src.label)音源")
+                    // 提前取下一首的地址时也会走到这里，那时不提示
+                    if player.current?.key == song.key { showToast("已改用\(src.label)音源") }
                     return s.stream
                 }
             }
@@ -424,7 +426,9 @@ final class AppModel {
     private func startLyricTitleLoop() {
         Task { [weak self] in
             while true {
-                try? await Task.sleep(nanoseconds: 300_000_000)
+                // 没开这个功能或没在放时不用查得这么勤
+                let active = self.map { $0.settings.lyricsInNowPlaying && $0.player.isPlaying } ?? false
+                try? await Task.sleep(nanoseconds: active ? 300_000_000 : 2_000_000_000)
                 guard let self else { return }
                 guard self.settings.lyricsInNowPlaying, case .ready(let lines) = self.lyrics else {
                     if self.player.lyricLine != nil { self.player.lyricLine = nil }
@@ -466,8 +470,13 @@ final class AppModel {
         sleepAt = at
         showToast("\(minutes) 分钟后停止播放")
         sleepTask = Task { [weak self] in
-            try? await Task.sleep(nanoseconds: UInt64(minutes) * 60 * 1_000_000_000)
+            // 按钟点算：App 被系统挂起时 sleep 会跟着停，不能只睡一觉
+            while !Task.isCancelled, at > Date() {
+                try? await Task.sleep(nanoseconds: UInt64(min(5, max(0.1, at.timeIntervalSinceNow)) * 1_000_000_000))
+            }
             guard !Task.isCancelled, let self else { return }
+            // 早就过点了（暂停后隔了很久才回来）：作废，不打断现在放的
+            if Date().timeIntervalSince(at) > 60 { self.sleepAt = nil; return }
             if self.sleepFinishSong && self.player.isPlaying {
                 self.sleepAt = nil
                 self.player.stopAfterCurrent = true
@@ -518,13 +527,10 @@ final class AppModel {
             if let alt, alt.source != .bili { b = await lyricsRepo.load(alt, allowOnline: online) }
             if b == nil { b = await lyricsRepo.load(song, allowOnline: online) }
             // 等歌词的时候切了歌，或者又换了源：这份作废
+            var lines: [LyricLine] = []
+            if let b { lines = await Task.detached { LrcParser.parseBundle(b, wordByWord: word) }.value }
             guard player.current?.key == song.key, altSong[song.key]?.key == alt?.key else { return }
-            if let b {
-                let lines = LrcParser.parseBundle(b, wordByWord: word)
-                lyrics = lines.isEmpty ? .empty : .ready(lines)
-            } else {
-                lyrics = .empty
-            }
+            lyrics = lines.isEmpty ? .empty : .ready(lines)
         }
     }
 
@@ -574,7 +580,15 @@ final class AppModel {
 
     // MARK: 首页
 
+    @ObservationIgnored private var homeDay = ""
+
+    /// 回到前台：隔天了就换成今天的推荐。
+    func becameActive() {
+        if accountsLoaded, homeDay != Self.today() { refreshHome() }
+    }
+
     func refreshHome() {
+        homeDay = Self.today()
         refreshNeteaseHome()
         refreshQQHome()
         refreshBiliHome()
@@ -584,7 +598,7 @@ final class AppModel {
         let d = Self.today()
         let loggedIn = neteaseAccount != nil
         refresh(key: "netease_recpl_\(d)_\(loggedIn ? "u" : "g")", fetch: { try await self.netease.recommendPlaylists() }) { self.home.recommendPlaylists = $0 }
-        refresh(key: "netease_top_\(d)", fetch: { await self.netease.toplists() }) { self.home.toplists = $0 }
+        refresh(key: "netease_top_\(d)", fetch: { try await self.netease.toplists() }) { self.home.toplists = $0 }
         refresh(key: "netease_hot_\(d)", fetch: { try await self.netease.hotPlaylists() }) { self.home.hotPlaylists = $0 }
         refresh(key: "netease_new_\(d)", fetch: { try await self.netease.newSongs() }) { self.home.newSongs = $0 }
         if loggedIn {
@@ -735,11 +749,17 @@ final class AppModel {
         if song.isLocal { deleteLocal(song) } else { downloads.delete(song.key) }
     }
 
+    /// 扫描途中又要求扫描（比如刚导入完）：扫完再来一遍，不漏掉新文件
+    @ObservationIgnored private var rescanAgain = false
+
     func rescanLibrary() {
-        guard !scanning else { return }
+        guard !scanning else { rescanAgain = true; return }
         scanning = true
         Task {
-            localSongs = await library.scan()
+            repeat {
+                rescanAgain = false
+                localSongs = await library.scan()
+            } while rescanAgain
             scanning = false
         }
     }
@@ -832,9 +852,17 @@ actor HistoryStore {
 
     /// 最近播放（去重，最新在前）。
     func recentSongs(limit: Int = 100) -> [Song] {
+        // 每次切歌都会调用：只读文件末尾一段，记录多了也不变慢
+        guard let h = try? FileHandle(forReadingFrom: file) else { return [] }
+        defer { try? h.close() }
+        let size = (try? h.seekToEnd()) ?? 0
+        try? h.seek(toOffset: size > 1_000_000 ? size - 1_000_000 : 0)
+        let tail = (try? h.readToEnd()) ?? Data()
+        let dec = JSONDecoder()
         var seen = Set<String>()
         var out: [Song] = []
-        for r in all().reversed() where !seen.contains(r.song.key) {
+        for line in tail.split(separator: 0x0A).reversed() {
+            guard let r = try? dec.decode(PlayRecord.self, from: Data(line)), !seen.contains(r.song.key) else { continue }
             seen.insert(r.song.key)
             out.append(r.song)
             if out.count >= limit { break }
@@ -860,6 +888,16 @@ actor ListCache {
 
     func put<T: Encodable>(_ key: String, _ v: T) {
         if let d = try? JSONEncoder().encode(v) { try? d.write(to: url(key), options: .atomic) }
+    }
+
+    /// 按天存的列表（每日推荐、榜单等）只留当天的，以前一直没删过。
+    func pruneDaily(today: String) {
+        let daily = ["netease_recpl_", "netease_top_", "netease_hot_", "netease_new_", "netease_daily_", "qq_radar_", "bili_hot_"]
+        let files = (try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)) ?? []
+        for f in files {
+            let n = f.lastPathComponent
+            if daily.contains(where: { n.hasPrefix($0) }), !n.contains(today) { try? FileManager.default.removeItem(at: f) }
+        }
     }
 
     func clear(prefix: String) {

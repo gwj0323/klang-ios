@@ -64,8 +64,9 @@ struct NowPlayingView: View {
         .task(id: song?.key) {
             guard app.settings.coverTheme, let song else { palette = .default; return }
             if let c = PaletteCache.get(song.coverUrl) { palette = c; return }
-            guard let pal = await PaletteCache.load(song.coverUrl) else { palette = .default; return }
-            palette = pal
+            let pal = await PaletteCache.load(song.coverUrl)
+            // 又切歌了：这份颜色作废
+            if !Task.isCancelled { palette = pal ?? .default }
         }
         .sheet(item: $qualitySong) { s in
             NavigationStack { QualityView(song: s) }
@@ -184,6 +185,7 @@ struct NowPlayingView: View {
         } label: {
             Image(systemName: "ellipsis").font(.title3).frame(width: 44, height: 44)
         }
+        .accessibilityLabel("更多")
     }
 
     /// 顶部小字：来源；换源播放时注明实际用的哪个平台
@@ -291,6 +293,7 @@ struct NowPlayingView: View {
                 if song.source == .netease && app.player.fmActive {
                     Button { app.fmTrashCurrent() } label: { Image(systemName: "hand.thumbsdown").frame(width: 44, height: 44) }
                         .foregroundStyle(.white.opacity(0.8))
+                        .accessibilityLabel("不喜欢")
                 }
                 let liked = app.isLiked(song)
                 Button { app.toggleLike(song) } label: {
@@ -299,8 +302,10 @@ struct NowPlayingView: View {
                         .contentTransition(.symbolEffect(.replace))
                         .frame(width: 44, height: 44)
                 }
+                .accessibilityLabel(liked ? "取消喜欢" : "喜欢")
                 if song.source == .netease {
                     Button { commentsSheet = true } label: { Image(systemName: "bubble.left").font(.title3).frame(width: 44, height: 44) }
+                        .accessibilityLabel("评论")
                 }
             }
         }
@@ -315,9 +320,12 @@ struct NowPlayingView: View {
             Button { p.toggleShuffle() } label: {
                 Image(systemName: "shuffle").font(.title3).foregroundStyle(p.shuffle ? palette.accent : .white.opacity(0.6)).frame(width: 44, height: 44)
             }
+            .accessibilityLabel("随机播放")
+            .accessibilityValue(p.shuffle ? "开" : "关")
             Spacer()
             Button { p.previous() } label: { Image(systemName: "backward.fill").font(.system(size: 30)).frame(width: 56, height: 56) }
                 .buttonStyle(BouncyStyle(scale: 0.85))
+                .accessibilityLabel("上一首")
             Spacer()
             Button { Haptics.tap(); p.togglePlay() } label: {
                 Image(systemName: p.isPlaying ? "pause.fill" : "play.fill")
@@ -328,9 +336,11 @@ struct NowPlayingView: View {
                     .background(.white, in: Circle())
             }
             .buttonStyle(BouncyStyle(scale: 0.9))
+            .accessibilityLabel(p.isPlaying ? "暂停" : "播放")
             Spacer()
             Button { p.next() } label: { Image(systemName: "forward.fill").font(.system(size: 30)).frame(width: 56, height: 56) }
                 .buttonStyle(BouncyStyle(scale: 0.85))
+                .accessibilityLabel("下一首")
                 .disabled(!p.hasNext)
                 .opacity(p.hasNext ? 1 : 0.4)
             Spacer()
@@ -338,6 +348,8 @@ struct NowPlayingView: View {
                 Image(systemName: p.repeatMode == .one ? "repeat.1" : "repeat").font(.title3)
                     .foregroundStyle(p.repeatMode != .off ? palette.accent : .white.opacity(0.6)).frame(width: 44, height: 44)
             }
+            .accessibilityLabel("循环播放")
+            .accessibilityValue(p.repeatMode == .off ? "关" : p.repeatMode == .one ? "单曲" : "列表")
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
@@ -360,6 +372,7 @@ struct NowPlayingView: View {
                 .foregroundStyle(app.sleepActive ? palette.accent : .white.opacity(0.6))
                 .frame(minWidth: 44, minHeight: 44)
             }
+            .accessibilityLabel("睡眠定时")
             // 三格等宽：左边出现剩余时间、中间出现设备名时，隔空播放图标始终在正中
             .frame(maxWidth: .infinity, alignment: .leading)
 
@@ -378,6 +391,7 @@ struct NowPlayingView: View {
             Button { queueSheet = true } label: {
                 Image(systemName: "list.bullet").foregroundStyle(.white.opacity(0.8)).frame(width: 44, height: 44)
             }
+            .accessibilityLabel("播放队列")
             .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .padding(.horizontal, 12)
@@ -547,6 +561,12 @@ struct SeekBar: View {
                 .font(.caption.monospacedDigit())
                 .foregroundStyle(.white.opacity(0.7))
             }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("播放进度")
+            .accessibilityValue("\(formatDuration(Int64(frac * dur)))，共 \(formatDuration(p.durationMs))")
+            .accessibilityAdjustableAction { d in
+                p.seek(to: min(Int64(dur), max(0, p.positionMs + (d == .increment ? 15_000 : -15_000))))
+            }
         }
     }
 }
@@ -578,13 +598,14 @@ struct CoverLyricLine: View {
 /// 播放队列：点按跳转、拖动排序、左滑移除。
 struct QueueSheet: View {
     @Environment(AppModel.self) private var app
+    @State private var confirmClear = false
 
     var body: some View {
         let p = app.player
         NavigationStack {
             ScrollViewReader { proxy in
             List {
-                ForEach(Array(p.queue.enumerated()), id: \.offset) { i, s in
+                ForEach(Array(p.queue.enumerated()), id: \.element.key) { i, s in
                     HStack(spacing: 12) {
                         Artwork(song: s, size: 40, cornerRadius: 6).frame(width: 40, height: 40)
                         VStack(alignment: .leading) {
@@ -604,13 +625,16 @@ struct QueueSheet: View {
                 }
             }
             // 打开就停在正在放的那首
-            .onAppear { proxy.scrollTo(p.index, anchor: .top) }
+            .onAppear { if let k = p.current?.key { proxy.scrollTo(k, anchor: .top) } }
             }
             .navigationTitle("播放队列 · \(p.queue.count) 首")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("清空") { p.clearQueue() } }
+                ToolbarItem(placement: .topBarLeading) { Button("清空") { confirmClear = true }.disabled(p.queue.count < 2) }
                 ToolbarItem(placement: .topBarTrailing) { EditButton() }
+            }
+            .confirmationDialog("清空播放队列？正在播放的歌会保留。", isPresented: $confirmClear, titleVisibility: .visible) {
+                Button("清空", role: .destructive) { p.clearQueue() }
             }
         }
         .presentationDetents([.medium, .large])

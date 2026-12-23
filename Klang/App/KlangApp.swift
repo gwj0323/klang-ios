@@ -18,6 +18,7 @@ struct KlangApp: App {
 struct RootView: View {
     @Environment(AppModel.self) private var app
     @Environment(\.colorScheme) private var scheme
+    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         @Bindable var app = app
@@ -44,6 +45,10 @@ struct RootView: View {
         .onOpenURL { url in
             // 从其他 App “用 Klang 打开”的音频：复制进曲库
             if url.isFileURL { app.importFiles([url]) }
+        }
+        .onChange(of: phase) { _, p in
+            if p == .active { app.becameActive() }
+            if p == .background { app.player.saveState() }
         }
         .onChange(of: app.player.errorMessage) { _, msg in
             if let msg { app.showToast(msg); app.player.errorMessage = nil }

@@ -84,8 +84,17 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
         let cfg = URLSessionConfiguration.default
         cfg.requestCachePolicy = .reloadIgnoringLocalCacheData
         cfg.urlCache = nil
+        cfg.timeoutIntervalForRequest = 20
+        #if DEBUG
+        if let p = Self.testProtocol { cfg.protocolClasses = [p] }
+        #endif
         return URLSession(configuration: cfg, delegate: self, delegateQueue: oq)
     }()
+
+    #if DEBUG
+    /// 自检时用假服务器模拟下到一半断线
+    static var testProtocol: URLProtocol.Type?
+    #endif
 
     private var mainTask: URLSessionDataTask?
     private var partURL: URL
@@ -136,12 +145,18 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     static let chunkSize: Int64 = 1024 * 1024
     private lazy var chunked = NetGuard.isBili(remote.absoluteString)
     private var chunkStart: Int64 = 0
+    /// 断线后接着下的次数，收到新数据就清零
+    private var retries = 0
 
     private func startMain() {
         var req = URLRequest(url: remote)
         headers.forEach { req.setValue($1, forHTTPHeaderField: $0) }
         chunkStart = downloaded
-        if chunked { req.setValue("bytes=\(downloaded)-\(downloaded + Self.chunkSize - 1)", forHTTPHeaderField: "Range") }
+        if chunked {
+            req.setValue("bytes=\(downloaded)-\(downloaded + Self.chunkSize - 1)", forHTTPHeaderField: "Range")
+        } else if downloaded > 0 {
+            req.setValue("bytes=\(downloaded)-", forHTTPHeaderField: "Range")
+        }
         mainTask = session.dataTask(with: req)
         mainTask?.resume()
     }
@@ -168,6 +183,8 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     // MARK: AVAssetResourceLoaderDelegate（在 queue 上回调）
 
     func resourceLoader(_ loader: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource req: AVAssetResourceLoadingRequest) -> Bool {
+        // 已经换歌了：会话作废后再建任务会直接崩溃
+        if cancelled { return false }
         if let data = req.dataRequest, uti != nil {
             let offset = data.requestedOffset
             // 离已下载的位置太远：单独取这一段，不等顺序下载
@@ -234,6 +251,7 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
     }
 
     private func startRange(for req: AVAssetResourceLoadingRequest, from offset: Int64) {
+        guard !cancelled else { return }
         var r = URLRequest(url: remote)
         headers.forEach { r.setValue($1, forHTTPHeaderField: $0) }
         var end: Int64?
@@ -293,6 +311,7 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
             try writer.seekToEnd()
             try writer.write(contentsOf: data)
             downloaded += Int64(data.count)
+            retries = 0
         } catch {
             failed = error
         }
@@ -318,8 +337,18 @@ final class CachingLoader: NSObject, AVAssetResourceLoaderDelegate, URLSessionDa
             return
         }
         guard task === mainTask, !cancelled else { return }
-        if let error {
-            if failed == nil { failed = error }
+        let brokeOff = error != nil || (!chunked && total > 0 && downloaded < total)
+        if brokeOff, failed == nil, downloaded > 0, retries < 5 {
+            // 下到一半断了（切换网络、信号不好）：等一下从断的地方接着下，已下好的部分照常播放
+            retries += 1
+            queue.asyncAfter(deadline: .now() + Double(retries)) { [weak self] in
+                guard let self, !self.cancelled else { return }
+                self.startMain()
+            }
+            return
+        }
+        if brokeOff {
+            if failed == nil { failed = error ?? URLError(.networkConnectionLost) }
             try? FileManager.default.removeItem(at: partURL)
         } else if failed == nil, chunked, total > 0, downloaded < total, downloaded > chunkStart {
             startMain()

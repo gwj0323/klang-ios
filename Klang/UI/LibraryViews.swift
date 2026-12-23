@@ -220,7 +220,7 @@ struct StorageView: View {
                 Text("听过的歌曲会保存在本机，超出上限时自动删除最早的。")
             }
             Section {
-                row("图片、歌词和列表", usage.images + usage.localArt + usage.lyrics + usage.lists, nil)
+                row("图片、歌词和列表", usage.images + usage.lyrics + usage.lists, nil)
                 Button("清除其他缓存", role: .destructive) {
                     ImageLoader.shared.clear()
                     try? FileManager.default.removeItem(at: AppDirs.support.appendingPathComponent("lyrics"))

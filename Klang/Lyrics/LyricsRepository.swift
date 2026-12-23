@@ -52,7 +52,8 @@ enum LrclibClient {
 /// 歌词来源：网易云曲目用平台歌词；本地歌曲先在网易云按歌名歌手时长匹配，再退到 LRCLIB。
 /// 结果缓存在应用私有目录；每首歌的时间偏移也存在这里。
 actor LyricsRepository {
-    private let dir = AppDirs.sub(AppDirs.support, "lyrics")
+    /// 每次现取：清缓存会把目录删掉，得能重新建出来
+    private var dir: URL { AppDirs.sub(AppDirs.support, "lyrics") }
     private let offsets = UserDefaults(suiteName: "lyric_offsets") ?? .standard
     private var misses: Set<String> = []
     private let netease: NeteaseApi

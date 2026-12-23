@@ -13,6 +13,8 @@ final class ImageLoader: @unchecked Sendable {
 
     private init() {
         memory.countLimit = 400
+        // 大图一张就有几 MB，只按张数限制会占掉太多内存
+        memory.totalCostLimit = 120 << 20
         let cfg = URLSessionConfiguration.default
         cfg.urlCache = URLCache(memoryCapacity: 16 << 20, diskCapacity: 400 << 20,
                                 directory: AppDirs.caches.appendingPathComponent("image_cache"))
@@ -43,7 +45,7 @@ final class ImageLoader: @unchecked Sendable {
         if url.hasPrefix("localart:") {
             let file = AppDirs.localArt.appendingPathComponent(String(url.dropFirst("localart:".count)))
             guard let data = try? Data(contentsOf: file), let img = Self.downsample(data, maxPixel: size * UIScreen.main.scale) else { return nil }
-            memory.setObject(img, forKey: key)
+            memory.setObject(img, forKey: key, cost: Self.bytes(img))
             return img
         }
         guard let u = URL(string: url) else { return nil }
@@ -52,9 +54,11 @@ final class ImageLoader: @unchecked Sendable {
         guard let (data, _) = try? await session.data(for: req) else { return nil }
         let px = size * UIScreen.main.scale
         let img = Self.downsample(data, maxPixel: px)
-        if let img { memory.setObject(img, forKey: key) }
+        if let img { memory.setObject(img, forKey: key, cost: Self.bytes(img)) }
         return img
     }
+
+    private static func bytes(_ i: UIImage) -> Int { i.cgImage.map { $0.bytesPerRow * $0.height } ?? 0 }
 
     static func downsample(_ data: Data, maxPixel: CGFloat) -> UIImage? {
         let opts = [kCGImageSourceShouldCache: false] as CFDictionary
@@ -106,7 +110,9 @@ struct RemoteImage: View {
         .task(id: url) {
             if let c = ImageLoader.shared.cached(url, size: size) { image = c; return }
             image = nil
-            image = await ImageLoader.shared.image(url, size: size)
+            let img = await ImageLoader.shared.image(url, size: size)
+            // 已经换成别的图了：晚到的结果不能把新图盖掉
+            if !Task.isCancelled { image = img }
         }
     }
 }
@@ -289,17 +295,30 @@ struct CoverPalette: Equatable {
 
 // MARK: - 流动背景
 
+/// 流动背景的时间：一点一点往前加。直接用“总时长 × 快慢”的话，暂停的一瞬间整个背景会跳到别处。
+private final class FlowClock {
+    private var t = 0.0
+    private var last: Date?
+
+    func advance(to d: Date, rate: Double) -> Double {
+        if let last { t += min(0.2, max(0, d.timeIntervalSince(last))) * rate }
+        last = d
+        return t
+    }
+}
+
 /// 几团大的径向渐变沿各自轨迹缓慢漂移；播放时流动，暂停时减速。
 struct FluidBackground: View {
     var palette: CoverPalette
     var playing: Bool
     /// false 时画静止的一帧（播放页打开动画期间）
     var animating: Bool = true
-    @State private var start = Date()
+    @State private var clock = FlowClock()
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !animating)) { tl in
-            let t = tl.date.timeIntervalSince(start) * (playing ? 1 : 0.25)
+        // 暂停时动得很慢，每秒 10 帧就够，省电
+        TimelineView(.animation(minimumInterval: playing ? 1 / 30 : 1 / 10, paused: !animating)) { tl in
+            let t = clock.advance(to: tl.date, rate: playing ? 1 : 0.25)
             Canvas { ctx, size in
                 let w = size.width, h = size.height
                 let c = palette.colors

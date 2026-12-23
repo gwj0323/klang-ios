@@ -94,9 +94,9 @@ private struct SyncedLyrics: View {
                 .onAppear { if active >= 0 { proxy.scrollTo(active, anchor: UnitPoint(x: 0, y: 0.3)) } }
             }
         }
-        // 每帧刷新播放位置：只有当前句会用到逐帧进度（逐字点亮），其它行只看下标
+        // 只用来判断唱到哪一句，每秒 30 次足够；逐字点亮在当前句自己那里刷新。暂停时更慢，省电
         .background(
-            TimelineView(.animation(minimumInterval: visible ? nil : 0.5)) { ctx in
+            TimelineView(.animation(minimumInterval: !visible ? 0.5 : app.player.isPlaying ? 1 / 30 : 0.2)) { ctx in
                 Color.clear.onChange(of: ctx.date) { _, _ in
                     let pos = app.player.positionMs + app.lyricDelta
                     let a = stable.update(LrcParser.activeIndex(lines, pos), pos)
@@ -133,7 +133,7 @@ private struct LyricRow: View {
         let isActive = distance == 0
         VStack(alignment: .leading, spacing: 4) {
             if let words = line.words, !words.isEmpty, isActive {
-                TimelineView(.animation(minimumInterval: visible ? nil : 0.5)) { _ in
+                TimelineView(.animation(minimumInterval: !visible ? 0.5 : app.player.isPlaying ? 1 / 60 : 0.2)) { _ in
                     KaraokeLine(words: words, positionMs: app.player.positionMs + app.lyricDelta)
                 }
             } else {

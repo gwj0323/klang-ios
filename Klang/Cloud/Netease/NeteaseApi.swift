@@ -177,9 +177,11 @@ actor NeteaseApi {
         guard isLoggedIn, Int64(songId) != nil else { return false }
         let res = try? await call("/weapi/radio/like", ["alg": "itembased", "trackId": songId, "like": like ? "true" : "false", "time": "3"])
         guard ok(res) else { return false }
-        var set = liked ?? []
-        if like { set.insert(songId) } else { set.remove(songId) }
-        liked = set
+        // 还没取到完整名单时不自己拼一份，免得其他红心都没了
+        if var set = liked {
+            if like { set.insert(songId) } else { set.remove(songId) }
+            liked = set
+        }
         return true
     }
 
@@ -188,7 +190,7 @@ actor NeteaseApi {
     func userPlaylists() async throws -> [CloudPlaylist] {
         guard let uid = account?.userId else { return [] }
         let res = try await call("/weapi/user/playlist", ["offset": "0", "limit": "200", "uid": String(uid)])
-        guard ok(res), let res else { return [] }
+        guard ok(res), let res else { throw Self.listFailed(res) }
         return res.arr("playlist").compactMap { pl in
             let id = pl.int64("id")
             guard id != 0 else { return nil }
@@ -203,7 +205,7 @@ actor NeteaseApi {
     /// 推荐歌单（登录后按口味推荐，未登录也有通用推荐）。
     func recommendPlaylists(limit: Int = 30) async throws -> [CloudPlaylist] {
         let res = try await call("/weapi/personalized/playlist", ["limit": limit, "total": true, "n": 1000])
-        guard ok(res), let res else { return [] }
+        guard ok(res), let res else { throw Self.listFailed(res) }
         return res.arr("result").compactMap { pl in
             let id = pl.int64("id")
             guard id != 0, let name = pl.str("name") else { return nil }
@@ -215,7 +217,7 @@ actor NeteaseApi {
     /// 热门歌单（未登录可用）。
     func hotPlaylists(cat: String = "全部", limit: Int = 12) async throws -> [CloudPlaylist] {
         let res = try await call("/weapi/playlist/list", ["cat": cat, "order": "hot", "limit": limit, "offset": 0, "total": true])
-        guard ok(res), let res else { return [] }
+        guard ok(res), let res else { throw Self.listFailed(res) }
         return res.arr("playlists").compactMap { pl in
             let id = pl.int64("id")
             guard id != 0, let name = pl.str("name") else { return nil }
@@ -227,12 +229,12 @@ actor NeteaseApi {
     /// 新歌速递。
     func newSongs(limit: Int = 30) async throws -> [Song] {
         let res = try await call("/weapi/v1/discovery/new/songs", ["areaId": 0, "total": true])
-        guard ok(res), let res else { return [] }
+        guard ok(res), let res else { throw Self.listFailed(res) }
         return Self.parseSongs(Array(res.arr("data").prefix(limit)))
     }
 
     /// 官方排行榜：飙升榜、新歌榜、热歌榜、原创榜，各取封面和前三首。
-    func toplists() async -> [CloudPlaylist] {
+    func toplists() async throws -> [CloudPlaylist] {
         let lists: [(Int64, String)] = [(19723756, "飙升榜"), (3779629, "新歌榜"), (3778678, "热歌榜"), (2884035, "原创榜")]
         var out: [CloudPlaylist?] = Array(repeating: nil, count: lists.count)
         await withTaskGroup(of: (Int, CloudPlaylist?).self) { group in
@@ -251,8 +253,13 @@ actor NeteaseApi {
             }
             for await (i, p) in group { out[i] = p }
         }
-        return out.compactMap { $0 }
+        let lists = out.compactMap { $0 }
+        if lists.isEmpty { throw Self.listFailed(nil) }
+        return lists
     }
+
+    /// 服务器报错和“真的没有内容”要分开：报错时界面保留上次的列表。
+    private static func listFailed(_ r: JSON?) -> HTTPError { .message("网易云返回错误（\(r?.int("code") ?? -1)）") }
 
     static func playCountText(_ n: Int64) -> String {
         if n >= 100_000_000 { return String(format: "%.1f亿次播放", Double(n) / 100_000_000) }
@@ -263,7 +270,7 @@ actor NeteaseApi {
 
     func dailyRecommend() async throws -> [Song] {
         let res = try await call("/weapi/v3/discovery/recommend/songs")
-        guard ok(res), let res else { return [] }
+        guard ok(res), let res else { throw Self.listFailed(res) }
         return Self.parseSongs(res.obj("data")?.arr("dailySongs") ?? [])
     }
 
@@ -273,7 +280,7 @@ actor NeteaseApi {
         let res = try await call("/weapi/v6/playlist/detail", ["id": playlistId, "offset": "0", "total": "true", "limit": "1000", "n": "1000"])
         guard ok(res), let res, let pl = res.obj("playlist") else { throw HTTPError.message("歌单加载失败") }
         let tracks = pl.arr("tracks")
-        let ids = pl.arr("trackIds").map { $0.int64("id") }.filter { $0 != 0 }.prefix(1000)
+        let ids = pl.arr("trackIds").map { $0.int64("id") }.filter { $0 != 0 }.prefix(5000)
         if ids.isEmpty { return Self.parseSongs(tracks) }
 
         var byId: [Int64: JSON] = [:]
@@ -488,7 +495,11 @@ actor NeteaseApi {
         let levels: [String]
         if let start = levelOrder.firstIndex(of: quality) { levels = Array(levelOrder[start...]) } else { levels = ["lossless", "higher", "standard"] }
         for lvl in levels {
-            guard let res = try? await call("/weapi/song/enhance/player/url/v1", ["ids": [Int64(id) ?? 0], "level": lvl, "encodeType": "aac"]) else { continue }
+            let res: JSON
+            do {
+                guard let r = try await call("/weapi/song/enhance/player/url/v1", ["ids": [Int64(id) ?? 0], "level": lvl, "encodeType": "aac"]) else { continue }
+                res = r
+            } catch { return nil } // 网络不通，换低一档音质也一样，不逐档等超时
             let item = res.arr("data").first
             if res.int("code") == 200, let url = item?.str("url"), NetGuard.isNetease(url) {
                 var level = item?.str("level") ?? lvl
@@ -569,7 +580,7 @@ actor NeteaseApi {
     /// 网易云 yrc（[起,长](起,长,0)字…）转增强 LRC。
     static func yrcToEnhancedLrc(_ yrc: String) -> String {
         guard let lineRx = try? NSRegularExpression(pattern: #"^\[(\d+),(\d+)\](.*)$"#),
-              let wordRx = try? NSRegularExpression(pattern: #"\((\d+),(\d+),-?\d+\)([^(]*)"#) else { return "" }
+              let wordRx = try? NSRegularExpression(pattern: #"\((\d+),(\d+),-?\d+\)((?:(?!\(\d+,\d+,-?\d+\)).)*)"#) else { return "" }
         var out = ""
         for raw in yrc.components(separatedBy: .newlines) {
             let line = raw.trimmingCharacters(in: .whitespaces)

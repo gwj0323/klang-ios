@@ -370,7 +370,7 @@ actor QQMusicApi {
     func userPlaylists() async throws -> [CloudPlaylist] {
         guard isLoggedIn else { return [] }
         let r = try await cgi("music.musicasset.PlaylistBaseRead", "GetPlaylistByUin", ["uin": String(client.musicId)])
-        guard ok(r) else { return [] }
+        guard ok(r) else { throw HTTPError.message("QQ 音乐歌单加载失败") }
         return (r?.obj("data")?.arr("v_playlist") ?? []).compactMap { p in
             let tid = p.int64("tid")
             guard tid != 0 else { return nil }
@@ -383,13 +383,16 @@ actor QQMusicApi {
     func playlistTracks(_ playlistId: String) async throws -> [Song] {
         guard let tid = Int64(playlistId) else { return [] }
         var songs: [JSON] = []
-        let max = 1000
+        let max = 5000
         while songs.count < max {
             let r = try await cgi("music.srfDissInfo.DissInfo", "CgiGetDiss", [
-                "disstid": tid, "dirid": 0, "tag": 0, "song_begin": songs.count, "song_num": max - songs.count,
+                "disstid": tid, "dirid": 0, "tag": 0, "song_begin": songs.count, "song_num": 1000,
                 "userinfo": 0, "orderlist": 1, "onlysonglist": 1,
             ])
-            guard ok(r) else { break }
+            guard ok(r) else {
+                if songs.isEmpty { throw HTTPError.message("歌单加载失败") }
+                break
+            }
             let batch = r?.obj("data")?.arr("songlist") ?? []
             if batch.isEmpty { break }
             songs += batch
@@ -400,7 +403,7 @@ actor QQMusicApi {
 
     func radarRecommend() async throws -> [Song] {
         let r = try await cgi("music.recommend.TrackRelationServer", "GetRadarSong", ["Page": 1, "ReqType": 0, "FavSongs": [Any](), "EntranceSongs": [Any]()])
-        guard ok(r) else { return [] }
+        guard ok(r) else { throw HTTPError.message("雷达推荐加载失败") }
         return parseSongs((r?.obj("data")?.arr("VecSongs") ?? []).compactMap { $0.obj("Track") })
     }
 

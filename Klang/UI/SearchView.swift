@@ -78,6 +78,7 @@ struct SearchView: View {
             try? await Task.sleep(nanoseconds: 280_000_000)
             if Task.isCancelled { return }
             let s = await app.netease.suggest(kw)
+            if Task.isCancelled { return }
             suggestions = Array(s.prefix(8))
         }
         .onChange(of: tab) { _, _ in loadTab() }
@@ -222,7 +223,7 @@ struct SearchView: View {
                     default: r = try await ne.search(kw)
                     }
                     if source == src && submitted == kw { songs = .done(r) }
-                } catch { songs = .failed(error.localizedDescription) }
+                } catch { if source == src && submitted == kw { songs = .failed(error.localizedDescription) } }
             }
         case .artists:
             guard force || artists.value == nil else { return }
@@ -236,7 +237,7 @@ struct SearchView: View {
                     default: r = try await ne.searchArtists(kw)
                     }
                     if source == src && submitted == kw { artists = .done(r) }
-                } catch { artists = .failed(error.localizedDescription) }
+                } catch { if source == src && submitted == kw { artists = .failed(error.localizedDescription) } }
             }
         case .albums:
             guard force || albums.value == nil else { return }
@@ -245,7 +246,7 @@ struct SearchView: View {
                 do {
                     let r = try await (src == .qq ? qq.searchAlbums(kw) : ne.searchAlbums(kw))
                     if source == src && submitted == kw { albums = .done(r) }
-                } catch { albums = .failed(error.localizedDescription) }
+                } catch { if source == src && submitted == kw { albums = .failed(error.localizedDescription) } }
             }
         case .playlists:
             guard force || playlists.value == nil else { return }
@@ -254,7 +255,7 @@ struct SearchView: View {
                 do {
                     let r = try await (src == .qq ? qq.searchPlaylists(kw) : ne.searchPlaylists(kw))
                     if source == src && submitted == kw { playlists = .done(r) }
-                } catch { playlists = .failed(error.localizedDescription) }
+                } catch { if source == src && submitted == kw { playlists = .failed(error.localizedDescription) } }
             }
         }
     }

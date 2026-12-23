@@ -45,7 +45,8 @@ actor LocalLibrary {
         loadIndex()
         var seen: [String: Entry] = [:]
         for (url, rel, size, mtime) in Self.listAudioFiles() {
-            if let old = entries[rel], old.size == size, old.mtime == mtime {
+            // 封面存在系统可能清理的缓存目录里，没了就重读一次
+            if let old = entries[rel], old.size == size, old.mtime == mtime, Self.coverExists(old.song) {
                 seen[rel] = old
                 continue
             }
@@ -55,6 +56,11 @@ actor LocalLibrary {
         entries = seen
         if let d = try? JSONEncoder().encode(seen) { try? d.write(to: indexFile, options: .atomic) }
         return sorted(seen)
+    }
+
+    private nonisolated static func coverExists(_ s: Song) -> Bool {
+        guard let c = s.coverUrl, c.hasPrefix("localart:") else { return true }
+        return FileManager.default.fileExists(atPath: AppDirs.localArt.appendingPathComponent(String(c.dropFirst("localart:".count))).path)
     }
 
     /// 文稿目录下的音频文件：(地址, 相对路径, 大小, 修改时间)。
@@ -299,6 +305,8 @@ final class DownloadStore {
     @ObservationIgnored private var pending: [String: Song] = [:]
     @ObservationIgnored private var order: [String] = []
     @ObservationIgnored private var worker: Task<Void, Never>?
+    /// 正在下的那首，取消时能真的停下传输
+    @ObservationIgnored private var active: (key: String, task: Task<Void, Never>)?
     @ObservationIgnored private let index = AppDirs.support.appendingPathComponent("downloads.json")
     /// 由 AppModel 注入：取下载地址
     @ObservationIgnored var resolver: ((Song) async throws -> (URL, [String: String], String))?
@@ -307,6 +315,11 @@ final class DownloadStore {
     init() {
         let list = (try? Data(contentsOf: index)).flatMap { try? JSONDecoder().decode([DownloadedSong].self, from: $0) } ?? []
         publish(list.filter { FileManager.default.fileExists(atPath: $0.url.path) }, save: false)
+        // 能重新下载的东西不占 iCloud 备份
+        var dir = AppDirs.downloads
+        var v = URLResourceValues()
+        v.isExcludedFromBackup = true
+        try? dir.setResourceValues(v)
     }
 
     func songOf(_ key: String) -> Song? { pending[key] }
@@ -344,9 +357,11 @@ final class DownloadStore {
         tasks.removeValue(forKey: key)
         pending.removeValue(forKey: key)
         order.removeAll { $0 == key }
+        if active?.key == key { active?.task.cancel() }
     }
 
     func cancelAll() {
+        active?.task.cancel()
         tasks = [:]
         pending = [:]
         order = []
@@ -369,7 +384,10 @@ final class DownloadStore {
         guard worker == nil else { return }
         worker = Task { [weak self] in
             while let self, let key = self.order.first(where: { self.tasks[$0] == .queued }), let song = self.pending[key] {
-                await self.download(song)
+                let t = Task { await self.download(song) }
+                self.active = (key, t)
+                await t.value
+                self.active = nil
             }
             self?.worker = nil
         }
@@ -407,6 +425,8 @@ final class DownloadStore {
             order.removeAll { $0 == key }
             onFinished?(song)
         } catch {
+            // 取消后可能又重新加进了队列，别把它标成失败
+            if Task.isCancelled { return }
             if tasks[song.key] != nil { tasks[song.key] = .failed(error.localizedDescription) }
         }
     }
@@ -425,6 +445,8 @@ final class DownloadStore {
 /// 带进度的下载：URLSessionDownloadTask + 代理。返回一个归调用方所有的临时文件。
 final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private var cont: CheckedContinuation<URL, Error>?
+    private var early: Error?
+    private let lock = NSLock()
     private let progress: @Sendable (Double) -> Void
     private var lastReport = Date.distantPast
     private var status = 200
@@ -439,14 +461,33 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         if let u = req.url, NetGuard.isBili(u.absoluteString) { return try await chunked(req, cfg, progress) }
         let session = URLSession(configuration: cfg, delegate: d, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
+        let task = session.downloadTask(with: req)
         return try await withTaskCancellationHandler {
             try await withCheckedThrowingContinuation { c in
-                d.cont = c
-                session.downloadTask(with: req).resume()
+                d.wait(c)
+                task.resume()
             }
         } onCancel: {
-            session.invalidateAndCancel()
+            task.cancel()
         }
+    }
+
+    private func wait(_ c: CheckedContinuation<URL, Error>) {
+        let e: Error? = lock.withLock {
+            if early == nil { cont = c }
+            return early
+        }
+        if let e { c.resume(throwing: e) }
+    }
+
+    /// 结果只交一次；还没人等就先记着（刚建好就被取消时会这样）。
+    private func settle(_ r: Result<URL, Error>) {
+        let c: CheckedContinuation<URL, Error>? = lock.withLock {
+            defer { cont = nil }
+            if cont == nil, case .failure(let e) = r { early = e }
+            return cont
+        }
+        c?.resume(with: r)
     }
 
     /// B 站的服务器不收整首请求，一段一段取（和 CachingLoader 一样）。
@@ -493,17 +534,14 @@ final class FileDownloader: NSObject, URLSessionDownloadDelegate, @unchecked Sen
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         do {
             try FileManager.default.moveItem(at: location, to: tmp)
-            cont?.resume(returning: tmp)
+            settle(.success(tmp))
         } catch {
-            cont?.resume(throwing: error)
+            settle(.failure(error))
         }
-        cont = nil
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let c = cont else { return }
-        cont = nil
-        if let error { c.resume(throwing: error) } else { c.resume(throwing: HTTPError.message("服务器返回 \(status)")) }
+        settle(.failure(error ?? HTTPError.message("服务器返回 \(status)")))
     }
 }
 
