@@ -54,6 +54,12 @@ Klang 没有自己的服务器，不收集数据，没有统计和广告。登�
 | [Melodia](https://github.com/rinchao0721/Melodia) | MIT | 界面和交互参考 |
 | [LRCLIB](https://lrclib.net) | — | 歌词库 |
 
+## 贡献者
+
+- [@gwj0323](https://github.com/gwj0323)
+
+提交过代码的人都会列在 [Contributors](https://github.com/gwj0323/klang-ios/graphs/contributors) 页面。发现问题可以提 [Issue](https://github.com/gwj0323/klang-ios/issues)，也欢迎提交 Pull Request。
+
 ## 许可证和声明
 
 代码以 [GPL-3.0](LICENSE) 发布。
