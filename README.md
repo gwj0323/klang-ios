@@ -56,9 +56,32 @@ Klang 没有自己的服务器，不收集数据，没有统计和广告。登�
 
 ## 贡献者
 
-- [@gwj0323](https://github.com/gwj0323)
+<table>
+  <tr>
+    <td align="center" width="160">
+      <a href="https://github.com/gwj0323"><img src="https://github.com/gwj0323.png?size=200" width="96" height="96" alt="gwj0323"></a>
+      <br>
+      <a href="https://github.com/gwj0323"><b>gwj0323</b></a>
+      <br>
+      <sub>开发和维护</sub>
+    </td>
+    <td align="center" width="160">
+      <a href="https://github.com/gwj0323/klang-ios/pulls"><img src="docs/contributor-you.svg" width="96" height="96" alt="加入贡献者"></a>
+      <br>
+      <a href="https://github.com/gwj0323/klang-ios/pulls"><b>下一位</b></a>
+      <br>
+      <sub>等你来</sub>
+    </td>
+  </tr>
+</table>
 
-提交过代码的人都会列在 [Contributors](https://github.com/gwj0323/klang-ios/graphs/contributors) 页面。发现问题可以提 [Issue](https://github.com/gwj0323/klang-ios/issues)，也欢迎提交 Pull Request。
+想参与的话：
+
+- **遇到问题**：提 [Issue](https://github.com/gwj0323/klang-ios/issues/new)，写上 iOS 版本、Klang 版本和操作步骤，有录屏更好
+- **想要新功能**：同样提 Issue，说说在什么情况下会用到
+- **改代码**：fork 后提交 [Pull Request](https://github.com/gwj0323/klang-ios/pulls)，GitHub Actions 会自动检查能不能编译
+
+[查看全部提交者](https://github.com/gwj0323/klang-ios/graphs/contributors)
 
 ## 许可证和声明
 
