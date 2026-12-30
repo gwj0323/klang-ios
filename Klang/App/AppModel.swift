@@ -581,6 +581,16 @@ final class AppModel {
     // MARK: 首页
 
     @ObservationIgnored private var homeDay = ""
+    /// 热门歌单在当天那一批的基础上又往后换了几批。
+    @ObservationIgnored private var hotShift = 0
+    /// 热门歌单分 8 批，每批 12 个，每天换一批。
+    private static let hotBatches = 8
+
+    /// 下拉刷新：热门歌单换下一批，其他内容照常刷新。
+    func pullRefreshHome() {
+        hotShift += 1
+        refreshHome()
+    }
 
     /// 回到前台：隔天了就换成今天的推荐。
     func becameActive() {
@@ -600,7 +610,7 @@ final class AppModel {
         let loggedIn = neteaseAccount != nil
         refresh(key: "netease_recpl_\(d)_\(loggedIn ? "u" : "g")", fetch: { try await self.netease.recommendPlaylists() }) { self.home.recommendPlaylists = $0 }
         refresh(key: "netease_top_\(d)", fetch: { try await self.netease.toplists() }) { self.home.toplists = $0 }
-        refresh(key: "netease_hot_\(d)", fetch: { try await self.netease.hotPlaylists() }) { self.home.hotPlaylists = $0 }
+        refreshHotPlaylists()
         refresh(key: "netease_new_\(d)", fetch: { try await self.netease.newSongs() }) { self.home.newSongs = $0 }
         if loggedIn {
             refresh(key: "netease_daily_\(d)", fetch: { try await self.netease.dailyRecommend() }) { self.home.neteaseDaily = $0 }
@@ -608,6 +618,30 @@ final class AppModel {
         } else {
             home.neteaseDaily = .idle
             home.neteasePlaylists = .idle
+        }
+    }
+
+    private func refreshHotPlaylists() {
+        let now = Date()
+        let day = Int((now.timeIntervalSince1970 + Double(TimeZone.current.secondsFromGMT(for: now))) / 86400)
+        let shift = hotShift
+        let batch = (day + shift) % Self.hotBatches
+        let key = "netease_hot_\(Self.today())"
+        Task {
+            // 已经显示着的先留着，新的一批到了再换
+            var shown = home.hotPlaylists.value
+            if shown == nil { shown = await listCache.get(key) }
+            home.hotPlaylists = shown.map { .done($0) } ?? .loading
+            do {
+                let v = try await netease.hotPlaylists(batch: batch)
+                // 连着下拉时，只认最后一次
+                guard shift == hotShift else { return }
+                if v != shown { home.hotPlaylists = .done(v) }
+                // 只存当天的那一批，重新打开时先看到的就和随后加载的一致
+                if shift == 0 { await listCache.put(key, v) }
+            } catch {
+                if shown == nil, shift == hotShift { home.hotPlaylists = .failed(error.localizedDescription) }
+            }
         }
     }
 

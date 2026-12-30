@@ -214,10 +214,10 @@ actor NeteaseApi {
         }
     }
 
-    /// 热门歌单（未登录可用）。
-    func hotPlaylists(cat: String = "全部", limit: Int = 12) async throws -> [CloudPlaylist] {
-        let res = try await call("/weapi/playlist/list", ["cat": cat, "order": "hot", "limit": limit, "offset": 0, "total": true])
-        guard ok(res), let res else { throw Self.listFailed(res) }
+    /// 热门歌单（未登录可用）。这个榜变得很慢，只取最前面几个会一直是那些，所以分批取，batch 是第几批。
+    func hotPlaylists(cat: String = "全部", limit: Int = 12, batch: Int = 0) async throws -> [CloudPlaylist] {
+        let res = try await call("/weapi/playlist/list", ["cat": cat, "order": "hot", "limit": limit, "offset": batch * limit, "total": true])
+        guard ok(res), let res, !res.arr("playlists").isEmpty else { throw Self.listFailed(res) }
         return res.arr("playlists").compactMap { pl in
             let id = pl.int64("id")
             guard id != 0, let name = pl.str("name") else { return nil }

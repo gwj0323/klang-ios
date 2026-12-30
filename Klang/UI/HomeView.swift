@@ -107,7 +107,7 @@ struct HomeView: View {
             }
         }
         .refreshable {
-            app.refreshHome()
+            app.pullRefreshHome()
             try? await Task.sleep(nanoseconds: 800_000_000)
         }
         .navigationTitle(greeting())
