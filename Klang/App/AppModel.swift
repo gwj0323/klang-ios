@@ -622,7 +622,8 @@ final class AppModel {
     }
 
     private func refreshBiliHome() {
-        refresh(key: "bili_hot_\(Self.today())", fetch: { try await self.bili.musicHot() }) { self.home.biliHot = $0 }
+        // 不按天分开存：偶尔被风控拦下时，还能显示上一次的榜单
+        refresh(key: "bili_ranking", fetch: { try await self.bili.musicHot() }) { self.home.biliHot = $0 }
         guard biliAccount != nil else { home.biliPlaylists = .idle; return }
         refresh(key: "bili_playlists", fetch: { try await self.bili.userPlaylists() }) { self.home.biliPlaylists = $0 }
     }

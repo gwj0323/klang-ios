@@ -286,9 +286,12 @@ actor BiliApi {
     }
 
     /// 音乐区热门（排行榜，不用登录）。
+    /// 1003 是改版后的音乐分区；旧的 3 还能请求，但内容停在 2025 年 4 月，不能用。新分区要带签名，否则会被风控。
     func musicHot() async throws -> [Song] {
-        let r = try await get("https://api.bilibili.com/x/web-interface/ranking/v2", ["rid": "3", "type": "all"])
-        return (r.obj("data")?.arr("list") ?? []).compactMap { o in
+        let r = try await get("https://api.bilibili.com/x/web-interface/ranking/v2", ["rid": "1003", "type": "all"], wbi: true)
+        let list = r.obj("data")?.arr("list") ?? []
+        if list.isEmpty { throw HTTPError.message("榜单加载失败") }
+        return list.compactMap { o in
             guard let bvid = o.str("bvid"), Self.isBv(bvid) else { return nil }
             let owner = o.obj("owner")
             return Self.song(bvid, o.str("title") ?? "", owner?.str("name") ?? "", owner?.int64("mid") ?? 0, o.str("pic"), o.int64("duration") * 1000, cid: o.int64("cid"))
